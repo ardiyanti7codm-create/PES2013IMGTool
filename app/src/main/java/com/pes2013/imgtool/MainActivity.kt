@@ -708,9 +708,7 @@ override fun onResume() {
                     }
                 }
                 runOnUiThread {
-                    status.text = "Berhasil mengekspor:
-$name
-${outputFile.length()} byte"
+                    status.text = "Berhasil mengekspor:\n$name\n${outputFile.length()} byte"
                 }
             } catch (e: Exception) {
                 runOnUiThread { status.text = "Gagal ekspor DDS: ${e.message}" }
@@ -777,26 +775,19 @@ ${outputFile.length()} byte"
                 runOnUiThread {
                     status.text = buildString {
                         append("Ekspor DDS selesai.")
-                        append("
-Berhasil: ${successes.size}")
-                        append("
-Gagal: ${failures.size}")
+                        append("\nBerhasil: ${successes.size}")
+                        append("\nGagal: ${failures.size}")
                         if (successes.isNotEmpty()) {
-                            append("
-
-")
-                            append(successes.take(8).joinToString("
-"))
+                            append("\n\n")
+                            append(successes.take(8).joinToString("\n"))
                         }
                         if (failures.isNotEmpty()) {
-                            append("
-
-")
-                            append(failures.take(8).joinToString("
-"))
+                            append("\n\n")
+                            append(failures.take(8).joinToString("\n"))
                         }
-                        if (successes.size + failures.size > 16) append("
-...dan item lainnya.")
+                        if (successes.size + failures.size > 16) {
+                            append("\n...dan item lainnya.")
+                        }
                     }
                 }
             } catch (e: Exception) {
