@@ -8,6 +8,7 @@ import android.widget.*
 import android.text.TextWatcher
 import android.text.Editable
 import java.io.FileInputStream
+import java.io.File
 import java.io.BufferedOutputStream
 import java.nio.ByteBuffer
 import java.nio.channels.FileChannel
@@ -32,6 +33,15 @@ class MainActivity : Activity() {
 
     private var allEntries = listOf<AfsEntry>()
     private var displayedEntries = listOf<AfsEntry>()
+    private var scanCancelled = false
+    private var ddsResults = mutableListOf<DdsResult>()
+    private var ddsList: ListView? = null
+    private var ddsAdapter: ArrayAdapter<String>? = null
+    private var ddsScanButton: Button? = null
+    private var ddsCancelButton: Button? = null
+    private var ddsProgress: ProgressBar? = null
+    private var ddsScanning = false
+    private var ddsExporting = false
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
@@ -135,6 +145,58 @@ class MainActivity : Activity() {
             override fun afterTextChanged(s: Editable?) {}
         })
 
+        root.addView(space(24))
+        root.addView(label("5. PEMINDAI TEKSTUR DDS", 19f))
+        root.addView(label(
+            "Cari tekstur DDS di seluruh indeks BIN, termasuk data zlib.",
+            12f
+        ))
+
+        ddsScanButton = Button(this).apply {
+            text = "SCAN SEMUA DDS"
+            isEnabled = false
+            setOnClickListener { startDdsScan() }
+        }
+        root.addView(ddsScanButton)
+
+        ddsCancelButton = Button(this).apply {
+            text = "BATALKAN PEMINDAIAN"
+            isEnabled = false
+            setOnClickListener { cancelDdsScan() }
+        }
+        root.addView(ddsCancelButton)
+
+        ddsProgress = ProgressBar(
+            this, null, android.R.attr.progressBarStyleHorizontal
+        ).apply {
+            max = 100
+            progress = 0
+        }
+        root.addView(ddsProgress)
+
+        ddsList = ListView(this).apply {
+            setBackgroundColor(0xFF202020.toInt())
+            setOnItemClickListener { _, _, position, _ ->
+                exportDds(position)
+            }
+        }
+
+        val ddsListHeight = (240 * resources.displayMetrics.density).toInt()
+        root.addView(
+            ddsList,
+            LinearLayout.LayoutParams(
+                LinearLayout.LayoutParams.MATCH_PARENT,
+                ddsListHeight
+            )
+        )
+
+        ddsAdapter = ArrayAdapter(
+            this,
+            android.R.layout.simple_list_item_1,
+            mutableListOf<String>()
+        )
+        ddsList?.adapter = ddsAdapter
+
         status = label("Siap. IMG tidak akan diubah.", 14f)
         root.addView(space(16))
         root.addView(status)
@@ -199,6 +261,7 @@ class MainActivity : Activity() {
 
         extractButton.isEnabled = imgUri != null && outUri != null
         scanButton.isEnabled = imgUri != null
+        ddsScanButton?.isEnabled = imgUri != null
     }
 
     private fun scanImg() {
@@ -264,6 +327,189 @@ class MainActivity : Activity() {
                 }
             }
         }.start()
+    }
+
+    private fun startDdsScan() {
+        val source = imgUri ?: return
+        if (ddsScanning || ddsExporting) return
+
+        scanCancelled = false
+        ddsScanning = true
+        ddsResults.clear()
+        ddsAdapter?.clear()
+        ddsProgress?.progress = 0
+        ddsScanButton?.isEnabled = false
+        ddsCancelButton?.isEnabled = true
+        status.text = "Memulai pemindaian DDS..."
+
+        Thread {
+            var found = 0
+            var completed = false
+
+            try {
+                val tempDir = File(cacheDir, "pes_dds_temp")
+                if (tempDir.exists()) {
+                    tempDir.listFiles()?.forEach { it.delete() }
+                } else {
+                    tempDir.mkdirs()
+                }
+
+                val pfd = contentResolver.openFileDescriptor(source, "r")
+                    ?: throw Exception("Tidak bisa membuka IMG")
+
+                try {
+                    FileInputStream(pfd.fileDescriptor).channel.use { channel ->
+                        channel.position(0)
+                        val magic = ByteArray(4)
+                        readFully(channel, ByteBuffer.wrap(magic))
+
+                        if (!magic.contentEquals(
+                            byteArrayOf(0x41, 0x46, 0x53, 0x00)
+                        )) throw Exception("Header bukan AFS")
+
+                        channel.position(4)
+                        val count = readU32(channel)
+                        if (count <= 0 || count > 1000000) {
+                            throw Exception("Jumlah entri AFS tidak valid")
+                        }
+
+                        for (i in 0 until count) {
+                            if (scanCancelled) break
+
+                            val percent = ((i + 1) * 100L / count).toInt()
+                            runOnUiThread {
+                                ddsProgress?.progress = percent
+                                status.text = "Memindai BIN ${i + 1} dari $count ($percent%)"
+                            }
+
+                            channel.position(8L + i * 8L)
+                            val offset = readU32(channel)
+                            val size = readU32(channel)
+
+                            if (size <= 0 || offset > channel.size() ||
+                                size > channel.size() - offset) continue
+
+                            DdsScanner.scanEntry(
+                                source = channel,
+                                index = i,
+                                start = offset,
+                                length = size,
+                                tempDir = tempDir,
+                                onFound = { result ->
+                                    synchronized(ddsResults) {
+                                        ddsResults.add(result)
+                                        found++
+                                    }
+                                    runOnUiThread {
+                                        ddsAdapter?.add(
+                                            "BIN ${result.index} | ${result.width}x${result.height} | " +
+                                                "${result.format} | ${if (result.compressed) "zlib" else "raw"}"
+                                        )
+                                        ddsAdapter?.notifyDataSetChanged()
+                                    }
+                                },
+                                shouldCancel = { scanCancelled }
+                            )
+                        }
+                        completed = !scanCancelled
+                    }
+                } finally {
+                    pfd.close()
+                }
+            } catch (e: Exception) {
+                runOnUiThread {
+                    status.text = "Gagal scan DDS: ${e.message}"
+                }
+            } finally {
+                runOnUiThread {
+                    ddsScanning = false
+                    ddsScanButton?.isEnabled = imgUri != null
+                    ddsCancelButton?.isEnabled = false
+                    status.text = if (completed) {
+                        "Pemindaian selesai. Ditemukan $found DDS."
+                    } else if (scanCancelled) {
+                        "Pemindaian dibatalkan. Ditemukan $found DDS."
+                    } else {
+                        status.text
+                    }
+                }
+            }
+        }.start()
+    }
+
+    private fun exportDds(position: Int) {
+        if (ddsScanning || ddsExporting) return
+
+        val source = imgUri ?: return
+        val target = outUri ?: run {
+            status.text = "Pilih folder output terlebih dahulu."
+            return
+        }
+
+        val result = synchronized(ddsResults) {
+            ddsResults.getOrNull(position)
+        } ?: return
+
+        ddsExporting = true
+        status.text = "Mengekspor DDS..."
+
+        Thread {
+            var tempOutput: File? = null
+
+            try {
+                val tempFile = File.createTempFile("pes_export_", ".dds", cacheDir)
+                tempOutput = tempFile
+
+                val pfd = contentResolver.openFileDescriptor(source, "r")
+                    ?: throw Exception("Tidak bisa membuka IMG")
+
+                try {
+                    FileInputStream(pfd.fileDescriptor).channel.use { channel ->
+                        DdsScanner.extract(channel, result, tempFile)
+                    }
+                } finally {
+                    pfd.close()
+                }
+
+                val name = "unnamed_${result.index}_${result.width}x${result.height}.dds"
+                val dir = android.provider.DocumentsContract
+                    .buildDocumentUriUsingTree(
+                        target,
+                        android.provider.DocumentsContract.getTreeDocumentId(target)
+                    )
+
+                val doc = android.provider.DocumentsContract.createDocument(
+                    contentResolver,
+                    dir,
+                    "application/octet-stream",
+                    name
+                ) ?: throw Exception("Gagal membuat file DDS")
+
+                contentResolver.openOutputStream(doc, "w")!!.use { output ->
+                    FileInputStream(tempFile).use { input ->
+                        input.copyTo(output, 64 * 1024)
+                    }
+                }
+
+                runOnUiThread {
+                    status.text = "Berhasil mengekspor:\n$name\n${tempFile.length()} byte"
+                }
+            } catch (e: Exception) {
+                runOnUiThread {
+                    status.text = "Gagal ekspor DDS: ${e.message}"
+                }
+            } finally {
+                tempOutput?.delete()
+                runOnUiThread { ddsExporting = false }
+            }
+        }.start()
+    }
+
+    private fun cancelDdsScan() {
+        if (!ddsScanning) return
+        scanCancelled = true
+        ddsCancelButton?.isEnabled = false
+        status.text = "Meminta pembatalan pemindaian..."
     }
 
     private fun filterEntries(query: String) {
