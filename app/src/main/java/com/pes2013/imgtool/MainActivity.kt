@@ -35,6 +35,8 @@ class MainActivity : Activity() {
     private var displayedEntries = listOf<AfsEntry>()
     private var scanCancelled = false
     private var ddsResults = mutableListOf<DdsResult>()
+    private var displayedDdsResults = mutableListOf<DdsResult>()
+    private lateinit var ddsSearchInput: EditText
     private var ddsList: ListView? = null
     private var ddsAdapter: ArrayAdapter<String>? = null
     private var ddsScanButton: Button? = null
@@ -173,6 +175,28 @@ class MainActivity : Activity() {
             progress = 0
         }
         root.addView(ddsProgress)
+
+        ddsSearchInput = EditText(this).apply {
+            hint = "Cari BIN / resolusi / format DDS..."
+            setSingleLine(true)
+            setTextColor(0xFFFFFFFF.toInt())
+            setHintTextColor(0xFFAAAAAA.toInt())
+        }
+        root.addView(ddsSearchInput)
+
+        ddsSearchInput.addTextChangedListener(object : android.text.TextWatcher {
+            override fun beforeTextChanged(
+                s: CharSequence?, start: Int, count: Int, after: Int
+            ) {}
+
+            override fun onTextChanged(
+                s: CharSequence?, start: Int, before: Int, count: Int
+            ) {
+                filterDdsResults(s?.toString() ?: "")
+            }
+
+            override fun afterTextChanged(s: android.text.Editable?) {}
+        })
 
         ddsList = ListView(this).apply {
             setBackgroundColor(0xFF202020.toInt())
@@ -336,6 +360,7 @@ class MainActivity : Activity() {
         scanCancelled = false
         ddsScanning = true
         ddsResults.clear()
+        displayedDdsResults.clear()
         ddsAdapter?.clear()
         ddsProgress?.progress = 0
         ddsScanButton?.isEnabled = false
@@ -401,11 +426,9 @@ class MainActivity : Activity() {
                                         found++
                                     }
                                     runOnUiThread {
-                                        ddsAdapter?.add(
-                                            "BIN ${result.index} | ${result.width}x${result.height} | " +
-                                                "${result.format} | ${if (result.compressed) "zlib" else "raw"}"
+                                        filterDdsResults(
+                                            ddsSearchInput.text.toString()
                                         )
-                                        ddsAdapter?.notifyDataSetChanged()
                                     }
                                 },
                                 shouldCancel = { scanCancelled }
@@ -446,9 +469,7 @@ class MainActivity : Activity() {
             return
         }
 
-        val result = synchronized(ddsResults) {
-            ddsResults.getOrNull(position)
-        } ?: return
+        val result = displayedDdsResults.getOrNull(position) ?: return
 
         ddsExporting = true
         status.text = "Mengekspor DDS..."
@@ -532,6 +553,35 @@ class MainActivity : Activity() {
             android.R.layout.simple_list_item_1,
             rows
         )
+    }
+
+    private fun filterDdsResults(query: String) {
+        val q = query.trim().lowercase()
+
+        val results = synchronized(ddsResults) {
+            if (q.isEmpty()) {
+                ddsResults.toList()
+            } else {
+                ddsResults.filter {
+                    "unnamed_${it.index}.bin".contains(q) ||
+                    "unnamed_${it.index}".contains(q) ||
+                    it.index.toString().contains(q) ||
+                    "${it.width}x${it.height}".contains(q) ||
+                    it.format.lowercase().contains(q) ||
+                    (if (it.compressed) "zlib" else "raw").contains(q)
+                }
+            }
+        }
+
+        displayedDdsResults.clear()
+        displayedDdsResults.addAll(results)
+
+        ddsAdapter?.clear()
+        ddsAdapter?.addAll(results.map {
+            "BIN ${it.index} | ${it.width}x${it.height} | ${it.format} | " +
+                if (it.compressed) "zlib" else "raw"
+        })
+        ddsAdapter?.notifyDataSetChanged()
     }
 
     private fun extractOne() {
