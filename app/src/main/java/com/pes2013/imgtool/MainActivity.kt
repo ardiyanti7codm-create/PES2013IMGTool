@@ -54,7 +54,7 @@ class MainActivity : Activity() {
     private var selectedDdsResult: DdsResult? = null
     private var editedDdsUri: Uri? = null
     private var editedDdsDirUri: Uri? = null
-    private var selectedBinUris: List<Uri> = emptyList()
+    private var selectedBinDirUri: Uri? = null
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
@@ -403,7 +403,7 @@ class MainActivity : Activity() {
             12f
         ))
         binImportPanel.addView(Button(this).apply {
-            text = "PILIH BIN MODIFIKASI"
+            text = "PILIH FOLDER BIN MODIFIKASI"
             setOnClickListener { chooseBinFiles() }
         })
         binImportPanel.addView(Button(this).apply {
@@ -453,12 +453,7 @@ class MainActivity : Activity() {
     }
 
     private fun chooseBinFiles() {
-        val intent = Intent(Intent.ACTION_OPEN_DOCUMENT).apply {
-            addCategory(Intent.CATEGORY_OPENABLE)
-            type = "*/*"
-            putExtra(Intent.EXTRA_ALLOW_MULTIPLE, true)
-            addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
-        }
+        val intent = Intent(Intent.ACTION_OPEN_DOCUMENT_TREE)
         startActivityForResult(intent, pickBinFiles)
     }
 
@@ -478,21 +473,13 @@ class MainActivity : Activity() {
         if (resultCode != RESULT_OK) return
 
         if (requestCode == pickBinFiles) {
-            val picked = mutableListOf<Uri>()
-            val clip = data?.clipData
-            if (clip != null) {
-                for (i in 0 until clip.itemCount) {
-                    picked.add(clip.getItemAt(i).uri)
-                }
-            } else {
-                data?.data?.let { picked.add(it) }
+            val folder = data?.data
+            if (folder == null) {
+                status.text = "Folder BIN tidak dipilih."
+                return
             }
-            selectedBinUris = picked.distinct()
-            status.text = if (selectedBinUris.isEmpty()) {
-                "Tidak ada BIN dipilih."
-            } else {
-                "${selectedBinUris.size} file BIN dipilih."
-            }
+            selectedBinDirUri = folder
+            status.text = "Folder BIN modifikasi dipilih."
             return
         }
 
@@ -947,64 +934,82 @@ class MainActivity : Activity() {
             status.text = "Pilih IMG asli terlebih dahulu."
             return
         }
-        val backupFolder = outUri ?: run {
-            status.text = "Pilih folder hasil untuk backup IMG."
-            return
-        }
-        val uris = selectedBinUris
-        if (uris.isEmpty()) {
-            status.text = "Pilih file BIN terlebih dahulu."
+        val folder = selectedBinDirUri ?: run {
+            status.text = "Pilih folder BIN modifikasi terlebih dahulu."
             return
         }
 
         ddsImporting = true
-        status.text = "Memvalidasi BIN dan membangun IMG..."
+        status.text = "Memeriksa semua BIN..."
 
         Thread {
             val temps = mutableListOf<File>()
-            var backupUri: Uri? = null
-            var backupComplete = false
-
             try {
                 val replacements = linkedMapOf<Long, File>()
-                val projection = arrayOf(android.provider.OpenableColumns.DISPLAY_NAME)
+                val treeId =
+                    android.provider.DocumentsContract.getTreeDocumentId(folder)
+                val childrenUri =
+                    android.provider.DocumentsContract.buildChildDocumentsUriUsingTree(
+                        folder, treeId
+                    )
+                val projection = arrayOf(
+                    android.provider.DocumentsContract.Document.COLUMN_DOCUMENT_ID,
+                    android.provider.DocumentsContract.Document.COLUMN_DISPLAY_NAME
+                )
 
-                for (uri in uris) {
-                    val name = contentResolver.query(
-                        uri, projection, null, null, null
-                    )?.use { cursor ->
-                        if (cursor.moveToFirst()) cursor.getString(0) else null
-                    } ?: throw Exception("Nama file BIN tidak terbaca.")
+                contentResolver.query(
+                    childrenUri, projection, null, null, null
+                )?.use { cursor ->
+                    val idColumn = cursor.getColumnIndexOrThrow(
+                        android.provider.DocumentsContract.Document.COLUMN_DOCUMENT_ID
+                    )
+                    val nameColumn = cursor.getColumnIndexOrThrow(
+                        android.provider.DocumentsContract.Document.COLUMN_DISPLAY_NAME
+                    )
 
-                    val match = Regex(
-                        "^(?:.*[_-])?([0-9]+)\\.bin$", RegexOption.IGNORE_CASE
-                    ).matchEntire(name)
-                        ?: throw Exception(
-                            "Nama '$name' tidak valid. Gunakan contoh unnamed_1846.bin atau 1846.bin."
+                    while (cursor.moveToNext()) {
+                        val name = cursor.getString(nameColumn) ?: continue
+                        if (!name.endsWith(".bin", ignoreCase = true)) continue
+
+                        val match = Regex(
+                            "^(?:.*[_-])?([0-9]+)\\.bin$",
+                            RegexOption.IGNORE_CASE
+                        ).matchEntire(name) ?: throw Exception(
+                            "Nama BIN tidak valid: $name"
                         )
 
-                    val index = match.groupValues[1].toLongOrNull()
-                        ?: throw Exception("Indeks pada $name terlalu besar.")
+                        val index = match.groupValues[1].toLongOrNull()
+                            ?: throw Exception("Indeks terlalu besar: $name")
 
-                    if (replacements.containsKey(index)) {
-                        throw Exception("Indeks $index dipilih lebih dari sekali.")
-                    }
-
-                    val temp = File.createTempFile(
-                        "pes_bin_${index}_", ".bin", cacheDir
-                    )
-                    temps.add(temp)
-
-                    contentResolver.openInputStream(uri)?.use { input ->
-                        temp.outputStream().use { output ->
-                            input.copyTo(output, 1024 * 1024)
+                        if (replacements.containsKey(index)) {
+                            throw Exception("Indeks BIN duplikat: $index")
                         }
-                    } ?: throw Exception("Gagal membaca $name.")
 
-                    if (temp.length() <= 0L) {
-                        throw Exception("$name kosong.")
+                        val documentId = cursor.getString(idColumn)
+                        val binUri =
+                            android.provider.DocumentsContract.buildDocumentUriUsingTree(
+                                folder, documentId
+                            )
+                        val temp = File.createTempFile(
+                            "pes_bin_${index}_", ".bin", cacheDir
+                        )
+                        temps.add(temp)
+
+                        contentResolver.openInputStream(binUri)?.use { input ->
+                            temp.outputStream().use { output ->
+                                input.copyTo(output, 1024 * 1024)
+                            }
+                        } ?: throw Exception("Gagal membaca $name.")
+
+                        if (temp.length() <= 0L) {
+                            throw Exception("File BIN kosong: $name")
+                        }
+                        replacements[index] = temp
                     }
-                    replacements[index] = temp
+                } ?: throw Exception("Tidak bisa membaca isi folder BIN.")
+
+                if (replacements.isEmpty()) {
+                    throw Exception("Tidak ditemukan file BIN di folder.")
                 }
 
                 val imgFile = File.createTempFile(
@@ -1038,43 +1043,10 @@ class MainActivity : Activity() {
                     }
                     if (!magic.contentEquals(
                         byteArrayOf(0x41, 0x46, 0x53, 0x00)
-                    )) throw Exception("Header IMG hasil salah.")
+                    )) {
+                        throw Exception("Header IMG hasil salah.")
+                    }
                 }
-
-                val treeId =
-                    android.provider.DocumentsContract.getTreeDocumentId(backupFolder)
-                val parent =
-                    android.provider.DocumentsContract.buildDocumentUriUsingTree(
-                        backupFolder, treeId
-                    )
-                val backupName =
-                    "PES2013_backup_${System.currentTimeMillis()}.img"
-
-                backupUri = android.provider.DocumentsContract.createDocument(
-                    contentResolver, parent,
-                    "application/octet-stream", backupName
-                ) ?: throw Exception("Gagal membuat backup IMG.")
-
-                val originalPfd =
-                    contentResolver.openFileDescriptor(source, "r")
-                        ?: throw Exception("Tidak bisa memeriksa IMG asli.")
-                val originalSize = try {
-                    originalPfd.statSize
-                } finally {
-                    originalPfd.close()
-                }
-
-                val backupBytes =
-                    contentResolver.openInputStream(source)?.use { input ->
-                        contentResolver.openOutputStream(backupUri!!, "w")?.use {
-                            output -> input.copyTo(output, 1024 * 1024)
-                        } ?: throw Exception("Gagal menulis backup.")
-                    } ?: throw Exception("Gagal membaca IMG untuk backup.")
-
-                if (originalSize >= 0L && backupBytes != originalSize) {
-                    throw Exception("Ukuran backup tidak cocok.")
-                }
-                backupComplete = true
 
                 val written =
                     contentResolver.openOutputStream(source, "rwt")?.use { output ->
@@ -1090,21 +1062,14 @@ class MainActivity : Activity() {
                 }
 
                 runOnUiThread {
-                    status.text = "IMPORT BIN BERHASIL!\n" +
+                    status.text =
+                        "IMPORT BIN BERHASIL!\n" +
                         "BIN diganti: ${replacements.size}\n" +
-                        "Backup: $backupName\n" +
                         "Ukuran IMG: $written byte"
                 }
             } catch (e: Exception) {
-                if (!backupComplete && backupUri != null) {
-                    try {
-                        android.provider.DocumentsContract.deleteDocument(
-                            contentResolver, backupUri!!
-                        )
-                    } catch (_: Exception) {}
-                }
                 runOnUiThread {
-                    status.text = "IMPORT BIN GAGAL: ${e.message}"
+                    status.text = "IMPORT BIN DIBATALKAN: ${e.message}"
                 }
             } finally {
                 temps.forEach { it.delete() }
