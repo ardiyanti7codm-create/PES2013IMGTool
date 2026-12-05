@@ -59,8 +59,14 @@ class MainActivity : Activity() {
 
         val root = LinearLayout(this).apply {
             orientation = LinearLayout.VERTICAL
-            setPadding(28, 32, 28, 24)
-            setBackgroundColor(0xFF101010.toInt())
+            val d = resources.displayMetrics.density
+            setPadding(
+                (20 * d).toInt(),
+                (24 * d).toInt(),
+                (20 * d).toInt(),
+                (24 * d).toInt()
+            )
+            setBackgroundColor(0xFF0B1118.toInt())
         }
 
         fun label(s: String, size: Float = 16f): TextView =
@@ -70,32 +76,121 @@ class MainActivity : Activity() {
                 setTextColor(0xFFFFFFFF.toInt())
             }
 
-        root.addView(label("PES 2013 IMG TOOL", 23f))
-        root.addView(label("AFS / IMG BIN Extractor v2.0", 14f))
+        fun createPanel(): LinearLayout =
+            LinearLayout(this).apply {
+                orientation = LinearLayout.VERTICAL
+                val d = resources.displayMetrics.density
+                setPadding(
+                    (16 * d).toInt(),
+                    (16 * d).toInt(),
+                    (16 * d).toInt(),
+                    (16 * d).toInt()
+                )
+                background = android.graphics.drawable.GradientDrawable().apply {
+                    setColor(0xFF14212C.toInt())
+                    cornerRadius = 14 * d
+                    setStroke((1 * d).toInt(), 0xFF293C49.toInt())
+                }
+            }
+
+
+        fun styleTree(view: android.view.View) {
+            val density = resources.displayMetrics.density
+            fun dp(v: Int) = (v * density).toInt()
+
+            when (view) {
+                is Button -> {
+                    val danger = view.text.toString().contains("BATALKAN")
+                    val color = if (danger) 0xFFB94752.toInt() else 0xFF087F8C.toInt()
+                    view.background = android.graphics.drawable.GradientDrawable().apply {
+                        setColor(color)
+                        cornerRadius = dp(12).toFloat()
+                    }
+                    view.setTextColor(0xFFFFFFFF.toInt())
+                    view.textSize = 13f
+                    view.isAllCaps = false
+                    view.setPadding(dp(16), dp(12), dp(16), dp(12))
+                }
+
+                is EditText -> {
+                    view.background = android.graphics.drawable.GradientDrawable().apply {
+                        setColor(0xFF1B2936.toInt())
+                        cornerRadius = dp(10).toFloat()
+                        setStroke(dp(1), 0xFF34505F.toInt())
+                    }
+                    view.setTextColor(0xFFEAF5FA.toInt())
+                    view.setHintTextColor(0xFF8CA3B2.toInt())
+                    view.setPadding(dp(12), dp(10), dp(12), dp(10))
+                }
+
+                is ListView -> {
+                    view.setBackgroundColor(0xFF14212C.toInt())
+                    view.divider = android.graphics.drawable.ColorDrawable(0xFF293C49.toInt())
+                    view.dividerHeight = dp(1)
+                }
+
+                is TextView -> {
+                    view.setTextColor(0xFFEAF2F8.toInt())
+                }
+            }
+
+            if (view is android.view.ViewGroup) {
+                for (i in 0 until view.childCount) {
+                    styleTree(view.getChildAt(i))
+                }
+            }
+        }
+        val headerTitle = label("PES 2013 IMG TOOL", 23f)
+        val headerSubtitle = label("AFS / IMG BIN Extractor v2.0", 14f)
+
+        val headerPanel = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            val d = resources.displayMetrics.density
+            setPadding(
+                (18 * d).toInt(),
+                (18 * d).toInt(),
+                (18 * d).toInt(),
+                (18 * d).toInt()
+            )
+            background = android.graphics.drawable.GradientDrawable().apply {
+                setColor(0xFF142432.toInt())
+                cornerRadius = 16 * d
+                setStroke((1 * d).toInt(), 0xFF00CFE8.toInt())
+            }
+            addView(headerTitle)
+            addView(headerSubtitle)
+        }
+
+        root.addView(headerPanel)
         root.addView(space(20))
 
-        root.addView(label("1. FILE IMG / AFS"))
-        imgLabel = label("Belum memilih file IMG")
-        root.addView(imgLabel)
+        val imgPanel = createPanel()
 
-        root.addView(Button(this).apply {
+        imgPanel.addView(label("1. FILE IMG / AFS"))
+        imgLabel = label("Belum memilih file IMG")
+        imgPanel.addView(imgLabel)
+
+        imgPanel.addView(Button(this).apply {
             text = "PILIH FILE IMG"
             setOnClickListener { chooseImg() }
         })
 
-        root.addView(space(16))
-        root.addView(label("2. FOLDER HASIL"))
+        imgPanel.addView(space(16))
+        imgPanel.addView(label("2. FOLDER HASIL"))
 
         dirLabel = label("Belum memilih folder output")
-        root.addView(dirLabel)
+        imgPanel.addView(dirLabel)
 
-        root.addView(Button(this).apply {
+        imgPanel.addView(Button(this).apply {
             text = "PILIH FOLDER"
             setOnClickListener { chooseDir() }
         })
 
+        root.addView(imgPanel)
         root.addView(space(16))
-        root.addView(label("3. INDEKS BIN"))
+        val binPanel = createPanel()
+
+        binPanel.addView(label("3. INDEKS BIN"))
 
         indexInput = EditText(this).apply {
             inputType = 2
@@ -103,24 +198,26 @@ class MainActivity : Activity() {
             setTextColor(0xFFFFFFFF.toInt())
             setHint("Masukkan indeks")
         }
-        root.addView(indexInput)
+        binPanel.addView(indexInput)
 
         extractButton = Button(this).apply {
             text = "EXTRACT BIN"
             isEnabled = false
             setOnClickListener { extractOne() }
         }
-        root.addView(extractButton)
+        binPanel.addView(extractButton)
 
+        root.addView(binPanel)
         root.addView(space(20))
-        root.addView(label("4. DAFTAR ISI IMG", 19f))
+        val indexPanel = createPanel()
+        indexPanel.addView(label("4. DAFTAR ISI IMG", 19f))
 
         scanButton = Button(this).apply {
             text = "BACA DAFTAR IMG"
             isEnabled = false
             setOnClickListener { scanImg() }
         }
-        root.addView(scanButton)
+        indexPanel.addView(scanButton)
 
         searchInput = EditText(this).apply {
             setTextColor(0xFFFFFFFF.toInt())
@@ -128,7 +225,7 @@ class MainActivity : Activity() {
             hint = "Cari nomor indeks..."
             setSingleLine(true)
         }
-        root.addView(searchInput)
+        indexPanel.addView(searchInput)
 
         entriesList = ListView(this).apply {
             setBackgroundColor(0xFF202020.toInt())
@@ -158,13 +255,15 @@ class MainActivity : Activity() {
         }
 
         val listHeight = (300 * resources.displayMetrics.density).toInt()
-        root.addView(
+        indexPanel.addView(
             entriesList,
             LinearLayout.LayoutParams(
                 LinearLayout.LayoutParams.MATCH_PARENT,
                 listHeight
             )
         )
+
+        root.addView(indexPanel)
 
         searchInput.addTextChangedListener(object : TextWatcher {
             override fun beforeTextChanged(s: CharSequence?, start: Int, count: Int, after: Int) {}
@@ -175,8 +274,9 @@ class MainActivity : Activity() {
         })
 
         root.addView(space(24))
-        root.addView(label("5. PEMINDAI TEKSTUR DDS", 19f))
-        root.addView(label(
+        val ddsPanel = createPanel()
+        ddsPanel.addView(label("5. PEMINDAI TEKSTUR DDS", 19f))
+        ddsPanel.addView(label(
             "Cari tekstur DDS di seluruh indeks BIN, termasuk data zlib.",
             12f
         ))
@@ -186,14 +286,14 @@ class MainActivity : Activity() {
             isEnabled = false
             setOnClickListener { startDdsScan() }
         }
-        root.addView(ddsScanButton)
+        ddsPanel.addView(ddsScanButton)
 
         ddsCancelButton = Button(this).apply {
             text = "BATALKAN PEMINDAIAN"
             isEnabled = false
             setOnClickListener { cancelDdsScan() }
         }
-        root.addView(ddsCancelButton)
+        ddsPanel.addView(ddsCancelButton)
 
         ddsProgress = ProgressBar(
             this, null, android.R.attr.progressBarStyleHorizontal
@@ -201,7 +301,7 @@ class MainActivity : Activity() {
             max = 100
             progress = 0
         }
-        root.addView(ddsProgress)
+        ddsPanel.addView(ddsProgress)
 
         ddsSearchInput = EditText(this).apply {
             hint = "Cari BIN / resolusi / format DDS..."
@@ -209,24 +309,24 @@ class MainActivity : Activity() {
             setTextColor(0xFFFFFFFF.toInt())
             setHintTextColor(0xFFAAAAAA.toInt())
         }
-        root.addView(ddsSearchInput)
+        ddsPanel.addView(ddsSearchInput)
 
-        root.addView(Button(this).apply {
+        ddsPanel.addView(Button(this).apply {
             text = "PILIH FOLDER DDS MODIFIKASI"
             setOnClickListener { chooseEditedDdsFolder() }
         })
 
-        root.addView(Button(this).apply {
+        ddsPanel.addView(Button(this).apply {
             text = "EXPORT DDS TERPILIH"
             setOnClickListener { exportSelectedDds() }
         })
 
-        root.addView(Button(this).apply {
+        ddsPanel.addView(Button(this).apply {
             text = "PREVIEW DDS TERPILIH"
             setOnClickListener { previewSelectedDds() }
         })
 
-        root.addView(Button(this).apply {
+        ddsPanel.addView(Button(this).apply {
             text = "IMPORT DDS + BUILD IMG"
             setOnClickListener { importEditedDdsBatch() }
         })
@@ -276,13 +376,16 @@ class MainActivity : Activity() {
         }
 
         val ddsListHeight = (240 * resources.displayMetrics.density).toInt()
-        root.addView(
+        ddsPanel.addView(
             ddsList,
             LinearLayout.LayoutParams(
                 LinearLayout.LayoutParams.MATCH_PARENT,
                 ddsListHeight
             )
         )
+
+        root.addView(ddsPanel)
+        root.addView(space(16))
 
         ddsAdapter = ArrayAdapter(
             this,
@@ -301,7 +404,15 @@ class MainActivity : Activity() {
             12f
         ))
 
+        styleTree(root)
+
+        headerTitle.setTextColor(0xFF00D9F5.toInt())
+        headerTitle.setTypeface(null, android.graphics.Typeface.BOLD)
+        headerSubtitle.setTextColor(0xFF9DB8C8.toInt())
+
         setContentView(ScrollView(this).apply {
+            setBackgroundColor(0xFF0B1118.toInt())
+            isFillViewport = true
             addView(root)
         })
     }
