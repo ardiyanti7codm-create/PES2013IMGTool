@@ -2,6 +2,8 @@ package com.pes2013.imgtool
 
 import android.app.Activity
 import android.os.Bundle
+import android.os.Environment
+import android.provider.Settings
 import android.content.Intent
 import android.net.Uri
 import android.widget.*
@@ -54,7 +56,7 @@ class MainActivity : Activity() {
     private var selectedDdsResult: DdsResult? = null
     private var editedDdsUri: Uri? = null
     private var editedDdsDirUri: Uri? = null
-    private var selectedBinDirUri: Uri? = null
+    private var selectedBinDir: File? = null
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
@@ -453,12 +455,52 @@ class MainActivity : Activity() {
     }
 
     private fun chooseBinFiles() {
-        val intent = Intent(Intent.ACTION_OPEN_DOCUMENT_TREE).apply {
-            addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
-            addFlags(Intent.FLAG_GRANT_WRITE_URI_PERMISSION)
-            addFlags(Intent.FLAG_GRANT_PERSISTABLE_URI_PERMISSION)
+        if (android.os.Build.VERSION.SDK_INT >= 30 &&
+            !Environment.isExternalStorageManager()
+        ) {
+            val intent = Intent(
+                Settings.ACTION_MANAGE_APP_ALL_FILES_ACCESS_PERMISSION,
+                Uri.parse("package:$packageName")
+            )
+            startActivity(intent)
+            status.text = "Aktifkan izin Akses semua file, lalu tekan tombol pilih folder BIN lagi."
+            return
         }
-        startActivityForResult(intent, pickBinFiles)
+
+        showBinFolderPicker(Environment.getExternalStorageDirectory())
+    }
+
+    private fun showBinFolderPicker(folder: File) {
+        val root = Environment.getExternalStorageDirectory()
+        val dirs = folder.listFiles()
+            ?.filter { it.isDirectory && it.canRead() }
+            ?.sortedBy { it.name.lowercase() }
+            ?: emptyList()
+
+        val labels = mutableListOf<String>()
+        val targets = mutableListOf<File>()
+
+        if (folder.absolutePath != root.absolutePath && folder.parentFile != null) {
+            labels.add("⬅ ..")
+            targets.add(folder.parentFile!!)
+        }
+
+        for (dir in dirs) {
+            labels.add("📁 " + dir.name)
+            targets.add(dir)
+        }
+
+        android.app.AlertDialog.Builder(this)
+            .setTitle("Pilih folder BIN\n${folder.absolutePath}")
+            .setItems(labels.toTypedArray()) { _, which ->
+                showBinFolderPicker(targets[which])
+            }
+            .setPositiveButton("PILIH FOLDER INI") { _, _ ->
+                selectedBinDir = folder
+                status.text = "Folder BIN dipilih: ${folder.absolutePath}"
+            }
+            .setNegativeButton("BATAL", null)
+            .show()
     }
 
     private fun chooseDir() {
@@ -475,25 +517,6 @@ class MainActivity : Activity() {
         super.onActivityResult(requestCode, resultCode, data)
 
         if (resultCode != RESULT_OK) return
-
-        if (requestCode == pickBinFiles) {
-            val folder = data?.data
-            if (folder == null) {
-                status.text = "Folder BIN tidak dipilih."
-                return
-            }
-            val permissionFlags = data!!.flags and (
-                Intent.FLAG_GRANT_READ_URI_PERMISSION or
-                Intent.FLAG_GRANT_WRITE_URI_PERMISSION
-            )
-            try {
-                contentResolver.takePersistableUriPermission(folder, permissionFlags)
-            } catch (_: Exception) {
-            }
-            selectedBinDirUri = folder
-            status.text = "Folder BIN modifikasi dipilih."
-            return
-        }
 
         val uri = data?.data ?: return
 
@@ -946,7 +969,7 @@ class MainActivity : Activity() {
             status.text = "Pilih IMG asli terlebih dahulu."
             return
         }
-        val folder = selectedBinDirUri ?: run {
+        val folder = selectedBinDir ?: run {
             status.text = "Pilih folder BIN modifikasi terlebih dahulu."
             return
         }
@@ -958,67 +981,43 @@ class MainActivity : Activity() {
             val temps = mutableListOf<File>()
             try {
                 val replacements = linkedMapOf<Long, File>()
-                val treeId =
-                    android.provider.DocumentsContract.getTreeDocumentId(folder)
-                val childrenUri =
-                    android.provider.DocumentsContract.buildChildDocumentsUriUsingTree(
-                        folder, treeId
-                    )
-                val projection = arrayOf(
-                    android.provider.DocumentsContract.Document.COLUMN_DOCUMENT_ID,
-                    android.provider.DocumentsContract.Document.COLUMN_DISPLAY_NAME
-                )
+                val binFiles = folder.listFiles()
+                    ?.filter { it.isFile && it.name.endsWith(".bin", ignoreCase = true) }
+                    ?: throw Exception("Tidak bisa membaca isi folder: ${folder.absolutePath}")
 
-                contentResolver.query(
-                    childrenUri, projection, null, null, null
-                )?.use { cursor ->
-                    val idColumn = cursor.getColumnIndexOrThrow(
-                        android.provider.DocumentsContract.Document.COLUMN_DOCUMENT_ID
-                    )
-                    val nameColumn = cursor.getColumnIndexOrThrow(
-                        android.provider.DocumentsContract.Document.COLUMN_DISPLAY_NAME
+                for (binFile in binFiles) {
+                    val name = binFile.name
+
+                    val match = Regex(
+                        "^(?:.*[_-])?([0-9]+)\\.bin$",
+                        RegexOption.IGNORE_CASE
+                    ).matchEntire(name) ?: throw Exception(
+                        "Nama BIN tidak valid: $name"
                     )
 
-                    while (cursor.moveToNext()) {
-                        val name = cursor.getString(nameColumn) ?: continue
-                        if (!name.endsWith(".bin", ignoreCase = true)) continue
+                    val index = match.groupValues[1].toLongOrNull()
+                        ?: throw Exception("Indeks terlalu besar: $name")
 
-                        val match = Regex(
-                            "^(?:.*[_-])?([0-9]+)\\.bin$",
-                            RegexOption.IGNORE_CASE
-                        ).matchEntire(name) ?: throw Exception(
-                            "Nama BIN tidak valid: $name"
-                        )
-
-                        val index = match.groupValues[1].toLongOrNull()
-                            ?: throw Exception("Indeks terlalu besar: $name")
-
-                        if (replacements.containsKey(index)) {
-                            throw Exception("Indeks BIN duplikat: $index")
-                        }
-
-                        val documentId = cursor.getString(idColumn)
-                        val binUri =
-                            android.provider.DocumentsContract.buildDocumentUriUsingTree(
-                                folder, documentId
-                            )
-                        val temp = File.createTempFile(
-                            "pes_bin_${index}_", ".bin", cacheDir
-                        )
-                        temps.add(temp)
-
-                        contentResolver.openInputStream(binUri)?.use { input ->
-                            temp.outputStream().use { output ->
-                                input.copyTo(output, 1024 * 1024)
-                            }
-                        } ?: throw Exception("Gagal membaca $name.")
-
-                        if (temp.length() <= 0L) {
-                            throw Exception("File BIN kosong: $name")
-                        }
-                        replacements[index] = temp
+                    if (replacements.containsKey(index)) {
+                        throw Exception("Indeks BIN duplikat: $index")
                     }
-                } ?: throw Exception("Tidak bisa membaca isi folder BIN.")
+
+                    val temp = File.createTempFile(
+                        "pes_bin_${index}_", ".bin", cacheDir
+                    )
+                    temps.add(temp)
+
+                    binFile.inputStream().use { input ->
+                        temp.outputStream().use { output ->
+                            input.copyTo(output, 1024 * 1024)
+                        }
+                    }
+
+                    if (temp.length() <= 0L) {
+                        throw Exception("File BIN kosong: $name")
+                    }
+                    replacements[index] = temp
+                }
 
                 if (replacements.isEmpty()) {
                     throw Exception("Tidak ditemukan file BIN di folder.")
