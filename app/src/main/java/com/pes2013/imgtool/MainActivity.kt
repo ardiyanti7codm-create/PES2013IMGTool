@@ -18,6 +18,7 @@ data class AfsEntry(val index: Long, val offset: Long, val size: Long)
 class MainActivity : Activity() {
     private val pickImg = 100
     private val pickDir = 101
+    private val pickEditedDds = 102
 
     private var imgUri: Uri? = null
     private var outUri: Uri? = null
@@ -44,6 +45,9 @@ class MainActivity : Activity() {
     private var ddsProgress: ProgressBar? = null
     private var ddsScanning = false
     private var ddsExporting = false
+    private var ddsImporting = false
+    private var selectedDdsResult: DdsResult? = null
+    private var editedDdsUri: Uri? = null
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
@@ -184,6 +188,21 @@ class MainActivity : Activity() {
         }
         root.addView(ddsSearchInput)
 
+        root.addView(Button(this).apply {
+            text = "PILIH DDS MODIFIKASI"
+            setOnClickListener { chooseEditedDds() }
+        })
+
+        root.addView(Button(this).apply {
+            text = "EXPORT DDS TERPILIH"
+            setOnClickListener { exportSelectedDds() }
+        })
+
+        root.addView(Button(this).apply {
+            text = "IMPORT DDS KE BIN BARU"
+            setOnClickListener { importEditedDds() }
+        })
+
         ddsSearchInput.addTextChangedListener(object : android.text.TextWatcher {
             override fun beforeTextChanged(
                 s: CharSequence?, start: Int, count: Int, after: Int
@@ -201,7 +220,12 @@ class MainActivity : Activity() {
         ddsList = ListView(this).apply {
             setBackgroundColor(0xFF202020.toInt())
             setOnItemClickListener { _, _, position, _ ->
-                exportDds(position)
+                selectedDdsResult = displayedDdsResults.getOrNull(position)
+                selectedDdsResult?.let {
+                    status.text = "DDS dipilih: BIN ${it.index} | " +
+                        "${it.width}x${it.height} | ${it.format} | " +
+                        if (it.compressed) "ZLIB" else "RAW"
+                }
             }
         }
 
@@ -281,6 +305,14 @@ class MainActivity : Activity() {
                     Intent.FLAG_GRANT_WRITE_URI_PERMISSION
             )
             dirLabel.text = uri.lastPathSegment ?: uri.toString()
+        } else if (requestCode == pickEditedDds) {
+            editedDdsUri = uri
+            try {
+                contentResolver.takePersistableUriPermission(
+                    uri, Intent.FLAG_GRANT_READ_URI_PERMISSION
+                )
+            } catch (_: Exception) {}
+            status.text = "DDS modifikasi dipilih."
         }
 
         extractButton.isEnabled = imgUri != null && outUri != null
@@ -522,6 +554,134 @@ class MainActivity : Activity() {
             } finally {
                 tempOutput?.delete()
                 runOnUiThread { ddsExporting = false }
+            }
+        }.start()
+    }
+
+    private fun chooseEditedDds() {
+        val intent = Intent(Intent.ACTION_OPEN_DOCUMENT).apply {
+            addCategory(Intent.CATEGORY_OPENABLE)
+            type = "*/*"
+            addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
+            addFlags(Intent.FLAG_GRANT_PERSISTABLE_URI_PERMISSION)
+        }
+        startActivityForResult(intent, pickEditedDds)
+    }
+
+    private fun exportSelectedDds() {
+        val result = selectedDdsResult ?: run {
+            status.text = "Pilih DDS dari daftar scan terlebih dahulu."
+            return
+        }
+        val position = displayedDdsResults.indexOf(result)
+        if (position < 0) {
+            status.text = "DDS terpilih tidak ditemukan di daftar."
+            return
+        }
+        exportDds(position)
+    }
+
+    private fun importEditedDds() {
+        if (ddsScanning || ddsExporting || ddsImporting) return
+
+        val result = selectedDdsResult ?: run {
+            status.text = "Pilih DDS dari daftar scan terlebih dahulu."
+            return
+        }
+        val source = imgUri ?: run {
+            status.text = "Pilih file IMG terlebih dahulu."
+            return
+        }
+        val target = outUri ?: run {
+            status.text = "Pilih folder output terlebih dahulu."
+            return
+        }
+        val editedUri = editedDdsUri ?: run {
+            status.text = "Pilih DDS modifikasi terlebih dahulu."
+            return
+        }
+
+        ddsImporting = true
+        status.text = "Memeriksa DDS dan membangun BIN baru..."
+
+        Thread {
+            var editedTemp: File? = null
+            var outputTemp: File? = null
+            try {
+                val editedFile = File.createTempFile("pes_edited_", ".dds", cacheDir)
+                val outputFile = File.createTempFile("pes_rebuilt_", ".bin", cacheDir)
+                editedTemp = editedFile
+                outputTemp = outputFile
+
+                contentResolver.openInputStream(editedUri)?.use { input ->
+                    editedFile.outputStream().use { output ->
+                        input.copyTo(output, 65536)
+                    }
+                } ?: throw Exception("Tidak bisa membaca DDS modifikasi")
+
+                val pfd = contentResolver.openFileDescriptor(source, "r")
+                    ?: throw Exception("Tidak bisa membuka IMG")
+                try {
+                    FileInputStream(pfd.fileDescriptor).channel.use { channel ->
+                        channel.position(0)
+                        val magic = ByteArray(4)
+                        readFully(channel, ByteBuffer.wrap(magic))
+                        if (!magic.contentEquals(
+                            byteArrayOf(0x41, 0x46, 0x53, 0x00)
+                        )) throw Exception("Header bukan AFS")
+
+                        channel.position(4)
+                        val count = readU32(channel)
+                        if (result.index < 0 || result.index >= count) {
+                            throw Exception("Indeks BIN tidak valid")
+                        }
+
+                        channel.position(8L + result.index * 8L)
+                        val binStart = readU32(channel)
+                        val binSize = readU32(channel)
+                        if (binStart > channel.size() ||
+                            binSize > channel.size() - binStart) {
+                            throw Exception("Offset atau ukuran BIN tidak valid")
+                        }
+
+                        DdsReplacer.replace(
+                            channel, binStart, binSize,
+                            result, editedFile, outputFile
+                        )
+                    }
+                } finally {
+                    pfd.close()
+                }
+
+                val name = "unnamed_${result.index}_modified.bin"
+                val dir = android.provider.DocumentsContract
+                    .buildDocumentUriUsingTree(
+                        target,
+                        android.provider.DocumentsContract.getTreeDocumentId(target)
+                    )
+                val doc = android.provider.DocumentsContract.createDocument(
+                    contentResolver, dir, "application/octet-stream", name
+                ) ?: throw Exception("Gagal membuat file BIN output")
+
+                contentResolver.openOutputStream(doc, "w")!!.use { output ->
+                    outputFile.inputStream().use { input ->
+                        input.copyTo(output, 1024 * 1024)
+                    }
+                }
+
+                runOnUiThread {
+                    status.text = "BERHASIL IMPORT DDS!\n$name\n" +
+                        "Ukuran BIN: ${outputFile.length()} byte\n" +
+                        "IMG dan BIN asli tidak diubah."
+                }
+            } catch (e: Exception) {
+                runOnUiThread {
+                    status.text = "GAGAL IMPORT DDS: ${e.message}"
+                }
+            } finally {
+                editedTemp?.delete()
+                outputTemp?.delete()
+                runOnUiThread { ddsImporting = false }
             }
         }.start()
     }
