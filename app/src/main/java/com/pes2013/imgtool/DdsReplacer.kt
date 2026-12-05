@@ -52,6 +52,216 @@ object DdsReplacer {
         }
     }
 
+
+    fun replaceMany(
+        source: FileChannel,
+        binStart: Long,
+        binSize: Long,
+        replacements: List<Pair<DdsResult, File>>,
+        output: File
+    ) {
+        if (replacements.isEmpty()) {
+            throw Exception("Tidak ada DDS yang akan diganti")
+        }
+        if (binSize < 16) throw Exception("Ukuran BIN terlalu kecil")
+
+        val checked = replacements.map { (result, edited) ->
+            val meta = readMeta(edited)
+            if (meta.width != result.width ||
+                meta.height != result.height ||
+                meta.format != result.format ||
+                meta.mipmaps != result.mipmaps ||
+                meta.size != result.size ||
+                edited.length() != result.size
+            ) {
+                throw Exception(
+                    "Metadata DDS tidak cocok: BIN ${result.index}, " +
+                    "${result.width}x${result.height} ${result.format}"
+                )
+            }
+            result to edited
+        }
+
+        val compressed = checked.filter { it.first.compressed }
+        val raw = checked.filter { !it.first.compressed }
+
+        data class Segment(
+            val start: Long,
+            val end: Long,
+            val file: File
+        )
+
+        val segments = mutableListOf<Segment>()
+        val parent = output.absoluteFile.parentFile
+        val temporary = mutableListOf<File>()
+
+        try {
+            // DDS RAW: offset mengacu langsung ke posisi di dalam BIN.
+            for ((result, edited) in raw) {
+                val rel = result.offset - binStart
+                if (rel < 16 || rel > binSize ||
+                    result.size > binSize - rel
+                ) {
+                    throw Exception(
+                        "Posisi DDS RAW di luar area data BIN: ${result.index}"
+                    )
+                }
+                segments.add(Segment(rel, rel + result.size, edited))
+            }
+
+            // DDS ZLIB: semua hasil dalam satu BIN harus berasal
+            // dari file dekompresi yang sama.
+            if (compressed.isNotEmpty()) {
+                val rawTemp = compressed.first().first.tempFile
+                    ?: throw Exception("File dekompresi ZLIB tidak ditemukan")
+
+                if (!rawTemp.isFile) {
+                    throw Exception("File sementara ZLIB sudah tidak tersedia")
+                }
+
+                for ((result, _) in compressed) {
+                    val temp = result.tempFile
+                        ?: throw Exception("File sementara ZLIB tidak ditemukan")
+                    if (temp.canonicalPath != rawTemp.canonicalPath) {
+                        throw Exception("Sumber dekompresi ZLIB berbeda dalam satu BIN")
+                    }
+                    if (result.offset < 0 ||
+                        result.offset > rawTemp.length() ||
+                        result.size > rawTemp.length() - result.offset
+                    ) {
+                        throw Exception("Posisi DDS ZLIB tidak valid")
+                    }
+                }
+
+                val ordered = compressed.sortedBy { it.first.offset }
+                var rawCursor = 0L
+                val changed = File.createTempFile(
+                    "pes_batch_changed_", ".raw", parent
+                )
+                temporary.add(changed)
+
+                FileOutputStream(changed).use { out ->
+                    for ((result, edited) in ordered) {
+                        if (result.offset < rawCursor) {
+                            throw Exception("DDS ZLIB saling bertumpuk")
+                        }
+                        FileInputStream(rawTemp).use { input ->
+                            skipFully(input, rawCursor)
+                            copyStream(input, out, result.offset - rawCursor)
+                        }
+                        FileInputStream(edited).use {
+                            it.copyTo(out, CHUNK)
+                        }
+                        rawCursor = result.offset + result.size
+                    }
+
+                    FileInputStream(rawTemp).use { input ->
+                        skipFully(input, rawCursor)
+                        input.copyTo(out, CHUNK)
+                    }
+                }
+
+                val zipped = File.createTempFile(
+                    "pes_batch_zipped_", ".zlib", parent
+                )
+                temporary.add(zipped)
+
+                FileOutputStream(zipped).use { fileOut ->
+                    DeflaterOutputStream(fileOut).use { z ->
+                        FileInputStream(changed).use {
+                            it.copyTo(z, CHUNK)
+                        }
+                    }
+                }
+
+                if (zipped.length() > Int.MAX_VALUE) {
+                    throw Exception("Ukuran ZLIB baru terlalu besar")
+                }
+
+                val oldZlibLength = zlibLength(
+                    source, binStart + 16, binSize - 16
+                )
+                if (oldZlibLength <= 0 ||
+                    oldZlibLength > binSize - 16
+                ) {
+                    throw Exception("Panjang stream ZLIB lama tidak valid")
+                }
+
+                segments.add(
+                    Segment(16, 16 + oldZlibLength, zipped)
+                )
+            }
+
+            // Tolak semua penggantian yang bertumpuk atau menyentuh
+            // area header maupun satu sama lain.
+            val orderedSegments = segments.sortedBy { it.start }
+            var previousEnd = 16L
+
+            for (segment in orderedSegments) {
+                if (segment.start < previousEnd ||
+                    segment.end <= segment.start ||
+                    segment.end > binSize
+                ) {
+                    throw Exception(
+                        "Posisi DDS bertumpuk atau berada di luar BIN"
+                    )
+                }
+                previousEnd = segment.end
+            }
+
+            // Tulis header BIN. Panjang ZLIB diperbarui jika diperlukan.
+            val header = ByteArray(16)
+            val headerBuffer = ByteBuffer.wrap(header)
+            var headerPosition = binStart
+            while (headerBuffer.hasRemaining()) {
+                val n = source.read(headerBuffer, headerPosition)
+                if (n <= 0) throw Exception("Gagal membaca header BIN")
+                headerPosition += n
+            }
+
+            if (compressed.isNotEmpty()) {
+                val zipped = orderedSegments.firstOrNull {
+                    it.start == 16L
+                }?.file ?: throw Exception("Hasil ZLIB tidak ditemukan")
+
+                ByteBuffer.wrap(header)
+                    .order(ByteOrder.LITTLE_ENDIAN)
+                    .putInt(8, zipped.length().toInt())
+            }
+
+            FileOutputStream(output).use { out ->
+                out.write(header)
+                var cursor = 16L
+
+                for (segment in orderedSegments) {
+                    copyChannel(
+                        source,
+                        binStart + cursor,
+                        segment.start - cursor,
+                        out
+                    )
+                    FileInputStream(segment.file).use {
+                        it.copyTo(out, CHUNK)
+                    }
+                    cursor = segment.end
+                }
+
+                copyChannel(
+                    source,
+                    binStart + cursor,
+                    binSize - cursor,
+                    out
+                )
+            }
+
+            if (output.length() <= 0) {
+                throw Exception("BIN hasil modifikasi kosong")
+            }
+        } finally {
+            temporary.forEach { it.delete() }
+        }
+    }
+
     private fun readMeta(file: File): Meta {
         if (!file.isFile || file.length() < 128) {
             throw Exception("File DDS tidak valid")

@@ -27,6 +27,14 @@ object AfsRebuilder {
         replacementFile: File,
         output: OutputStream
     ) {
+        buildMany(source, mapOf(replacementIndex to replacementFile), output)
+    }
+
+    fun buildMany(
+        source: FileChannel,
+        replacements: Map<Long, File>,
+        output: OutputStream
+    ) {
         fun readAt(position: Long, size: Int): ByteArray {
             val buffer = ByteBuffer.allocate(size)
             var pos = position
@@ -103,8 +111,15 @@ object AfsRebuilder {
             maxEnd = maxOf(maxEnd, offset + size)
         }
 
-        if (replacementIndex < 0 || replacementIndex >= count)
-            throw Exception("Indeks BIN tidak valid")
+        if (replacements.isEmpty())
+            throw Exception("Daftar BIN pengganti kosong")
+
+        for ((index, file) in replacements) {
+            if (index < 0 || index >= count)
+                throw Exception("Indeks BIN tidak valid: $index")
+            if (!file.isFile || file.length() <= 0)
+                throw Exception("File BIN pengganti tidak valid: $index")
+        }
 
         val metadataStart = maxEnd + META_GAP
         if (metadataStart > fileSize)
@@ -122,17 +137,14 @@ object AfsRebuilder {
                 throw Exception("Data BIN saling bertumpuk")
         }
 
-        val replacementSize = replacementFile.length()
-        if (replacementSize <= 0)
-            throw Exception("BIN hasil modifikasi kosong")
+
 
         var cursor = ((8L + count * 8L + ALIGN - 1) / ALIGN) * ALIGN
 
         for (entry in sorted) {
             cursor = ((cursor + ALIGN - 1) / ALIGN) * ALIGN
             entry.newOffset = cursor
-            entry.newSize = if (entry.index.toLong() == replacementIndex)
-                replacementSize else entry.oldSize
+            entry.newSize = replacements[entry.index.toLong()]?.length() ?: entry.oldSize
             cursor += entry.newSize
         }
 
@@ -153,8 +165,9 @@ object AfsRebuilder {
         for (entry in sorted) {
             outputPosition = padTo(entry.newOffset, outputPosition)
 
-            if (entry.index.toLong() == replacementIndex) {
-                FileInputStream(replacementFile).use { input ->
+            val replacement = replacements[entry.index.toLong()]
+            if (replacement != null) {
+                FileInputStream(replacement).use { input ->
                     input.copyTo(output, BUFFER_SIZE)
                 }
             } else {
@@ -169,5 +182,5 @@ object AfsRebuilder {
 
         copySource(metadataStart, metadataLength)
         output.flush()
-    }
+        }
 }
