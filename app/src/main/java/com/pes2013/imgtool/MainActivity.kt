@@ -8,6 +8,7 @@ import android.widget.*
 import android.text.TextWatcher
 import android.text.Editable
 import java.io.FileInputStream
+import java.io.FileOutputStream
 import java.io.File
 import java.io.BufferedOutputStream
 import java.nio.ByteBuffer
@@ -274,6 +275,9 @@ class MainActivity : Activity() {
         val i = Intent(Intent.ACTION_OPEN_DOCUMENT).apply {
             addCategory(Intent.CATEGORY_OPENABLE)
             type = "*/*"
+            addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
+            addFlags(Intent.FLAG_GRANT_WRITE_URI_PERMISSION)
+            addFlags(Intent.FLAG_GRANT_PERSISTABLE_URI_PERMISSION)
         }
         startActivityForResult(i, pickImg)
     }
@@ -296,12 +300,27 @@ class MainActivity : Activity() {
         val uri = data.data!!
 
         if (requestCode == pickImg) {
-            imgUri = uri
-            contentResolver.takePersistableUriPermission(
-                uri,
-                Intent.FLAG_GRANT_READ_URI_PERMISSION
-            )
-            imgLabel.text = uri.lastPathSegment ?: uri.toString()
+            val requiredFlags =
+                Intent.FLAG_GRANT_READ_URI_PERMISSION or
+                Intent.FLAG_GRANT_WRITE_URI_PERMISSION
+            val grantedFlags = data!!.flags and requiredFlags
+
+            if (grantedFlags != requiredFlags) {
+                imgUri = null
+                imgLabel.text = "IMG belum dipilih"
+                status.text = "Penyedia file tidak memberikan izin baca dan tulis."
+            } else {
+                try {
+                    contentResolver.takePersistableUriPermission(
+                        uri, grantedFlags
+                    )
+                    imgUri = uri
+                    imgLabel.text = uri.lastPathSegment ?: uri.toString()
+                } catch (e: Exception) {
+                    imgUri = null
+                    status.text = "Izin IMG gagal disimpan: ${e.message}"
+                }
+            }
         } else if (requestCode == pickDir) {
             outUri = uri
             contentResolver.takePersistableUriPermission(
@@ -594,11 +613,7 @@ class MainActivity : Activity() {
             return
         }
         val source = imgUri ?: run {
-            status.text = "Pilih file IMG terlebih dahulu."
-            return
-        }
-        val target = outUri ?: run {
-            status.text = "Pilih folder output terlebih dahulu."
+            status.text = "Pilih IMG asli dengan izin baca dan tulis."
             return
         }
         val editedUri = editedDdsUri ?: run {
@@ -607,16 +622,26 @@ class MainActivity : Activity() {
         }
 
         ddsImporting = true
-        status.text = "Memeriksa DDS dan membangun BIN baru..."
+        status.text = "Membangun IMG sementara..."
 
         Thread {
             var editedTemp: File? = null
-            var outputTemp: File? = null
+            var binTemp: File? = null
+            var imgTemp: File? = null
+
             try {
-                val editedFile = File.createTempFile("pes_edited_", ".dds", cacheDir)
-                val outputFile = File.createTempFile("pes_rebuilt_", ".bin", cacheDir)
+                val editedFile = File.createTempFile(
+                    "pes_edited_", ".dds", cacheDir
+                )
+                val binFile = File.createTempFile(
+                    "pes_rebuilt_", ".bin", cacheDir
+                )
+                val imgFile = File.createTempFile(
+                    "pes_rebuilt_", ".img", cacheDir
+                )
                 editedTemp = editedFile
-                outputTemp = outputFile
+                binTemp = binFile
+                imgTemp = imgFile
 
                 contentResolver.openInputStream(editedUri)?.use { input ->
                     editedFile.outputStream().use { output ->
@@ -624,11 +649,14 @@ class MainActivity : Activity() {
                     }
                 } ?: throw Exception("Tidak bisa membaca DDS modifikasi")
 
-                val pfd = contentResolver.openFileDescriptor(source, "r")
-                    ?: throw Exception("Tidak bisa membuka IMG")
+                // Tahap 1: buat BIN pengganti.
+                val pfdRead = contentResolver.openFileDescriptor(source, "r")
+                    ?: throw Exception("Tidak bisa membaca IMG asli")
+
                 try {
-                    FileInputStream(pfd.fileDescriptor).channel.use { channel ->
+                    FileInputStream(pfdRead.fileDescriptor).channel.use { channel ->
                         channel.position(0)
+
                         val magic = ByteArray(4)
                         readFully(channel, ByteBuffer.wrap(magic))
                         if (!magic.contentEquals(
@@ -637,6 +665,7 @@ class MainActivity : Activity() {
 
                         channel.position(4)
                         val count = readU32(channel)
+
                         if (result.index < 0 || result.index >= count) {
                             throw Exception("Indeks BIN tidak valid")
                         }
@@ -644,6 +673,7 @@ class MainActivity : Activity() {
                         channel.position(8L + result.index * 8L)
                         val binStart = readU32(channel)
                         val binSize = readU32(channel)
+
                         if (binStart > channel.size() ||
                             binSize > channel.size() - binStart) {
                             throw Exception("Offset atau ukuran BIN tidak valid")
@@ -651,44 +681,65 @@ class MainActivity : Activity() {
 
                         DdsReplacer.replace(
                             channel, binStart, binSize,
-                            result, editedFile, outputFile
+                            result, editedFile, binFile
                         )
                     }
                 } finally {
-                    pfd.close()
+                    pfdRead.close()
                 }
 
-                val name = "dt0c_modified.img"
-                val dir = android.provider.DocumentsContract
-                    .buildDocumentUriUsingTree(
-                        target,
-                        android.provider.DocumentsContract.getTreeDocumentId(target)
-                    )
-                val doc = android.provider.DocumentsContract.createDocument(
-                    contentResolver, dir, "application/octet-stream", name
-                ) ?: throw Exception("Gagal membuat file IMG output")
-
-                val pfdOut = contentResolver.openFileDescriptor(source, "r")
-                    ?: throw Exception("Tidak bisa membuka IMG sumber")
+                // Tahap 2: bangun IMG lengkap di cache.
+                val pfdBuild = contentResolver.openFileDescriptor(source, "r")
+                    ?: throw Exception("Tidak bisa membaca ulang IMG asli")
 
                 try {
-                    FileInputStream(pfdOut.fileDescriptor).channel.use { channel ->
-                        val output = contentResolver.openOutputStream(doc, "w")
-                            ?: throw Exception("Tidak bisa menulis IMG output")
-                        output.use {
+                    FileInputStream(pfdBuild.fileDescriptor).channel.use { channel ->
+                        FileOutputStream(imgFile).use { output ->
                             AfsRebuilder.build(
-                                channel, result.index, outputFile, it
+                                channel, result.index, binFile, output
                             )
                         }
                     }
                 } finally {
-                    pfdOut.close()
+                    pfdBuild.close()
                 }
 
+                // Tahap 3: validasi hasil sebelum menyentuh IMG asli.
+                if (!imgFile.isFile || imgFile.length() < 8) {
+                    throw Exception("IMG hasil rebuild kosong atau tidak lengkap")
+                }
+
+                FileInputStream(imgFile).use { input ->
+                    val magic = ByteArray(4)
+                    var position = 0
+                    while (position < magic.size) {
+                        val n = input.read(magic, position, magic.size - position)
+                        if (n < 0) throw Exception("Header IMG hasil terpotong")
+                        position += n
+                    }
+                    if (!magic.contentEquals(
+                        byteArrayOf(0x41, 0x46, 0x53, 0x00)
+                    )) throw Exception("Validasi header IMG hasil gagal")
+                }
+
+                // Tahap 4: baru sekarang timpa IMG asli.
+                val output = contentResolver.openOutputStream(source, "rwt")
+                    ?: throw Exception("Penyedia file tidak mendukung penulisan IMG")
+
+                output.use { destination ->
+                    imgFile.inputStream().use { input ->
+                        input.copyTo(destination, 1024 * 1024)
+                    }
+                    destination.flush()
+                }
+
+                val rebuiltImgSize = imgFile.length()
+
                 runOnUiThread {
-                    status.text = "BERHASIL BUILD IMG!\n$name\n" +
+                    status.text =
+                        "BERHASIL!\nIMG asli sudah ditimpa.\n" +
                         "BIN ${result.index} sudah diganti.\n" +
-                        "IMG asli tetap aman."
+                        "Ukuran IMG: $rebuiltImgSize byte"
                 }
             } catch (e: Exception) {
                 runOnUiThread {
@@ -696,7 +747,8 @@ class MainActivity : Activity() {
                 }
             } finally {
                 editedTemp?.delete()
-                outputTemp?.delete()
+                binTemp?.delete()
+                imgTemp?.delete()
                 runOnUiThread { ddsImporting = false }
             }
         }.start()
