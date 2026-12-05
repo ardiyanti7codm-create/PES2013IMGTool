@@ -132,6 +132,18 @@ class MainActivity : Activity() {
 
         entriesList = ListView(this).apply {
             setBackgroundColor(0xFF202020.toInt())
+            setOnTouchListener { view, event ->
+                when (event.actionMasked) {
+                    android.view.MotionEvent.ACTION_DOWN,
+                    android.view.MotionEvent.ACTION_MOVE ->
+                        view.parent?.requestDisallowInterceptTouchEvent(true)
+
+                    android.view.MotionEvent.ACTION_UP,
+                    android.view.MotionEvent.ACTION_CANCEL ->
+                        view.parent?.requestDisallowInterceptTouchEvent(false)
+                }
+                false
+            }
             choiceMode = ListView.CHOICE_MODE_MULTIPLE
             setOnItemClickListener { _, _, position, _ ->
                 val entry = displayedEntries[position]
@@ -235,6 +247,18 @@ class MainActivity : Activity() {
 
         ddsList = ListView(this).apply {
             setBackgroundColor(0xFF202020.toInt())
+            setOnTouchListener { view, event ->
+                when (event.actionMasked) {
+                    android.view.MotionEvent.ACTION_DOWN,
+                    android.view.MotionEvent.ACTION_MOVE ->
+                        view.parent?.requestDisallowInterceptTouchEvent(true)
+
+                    android.view.MotionEvent.ACTION_UP,
+                    android.view.MotionEvent.ACTION_CANCEL ->
+                        view.parent?.requestDisallowInterceptTouchEvent(false)
+                }
+                false
+            }
             choiceMode = ListView.CHOICE_MODE_MULTIPLE
             setOnItemClickListener { _, _, position, _ ->
                 selectedDdsResult = displayedDdsResults.getOrNull(position)
