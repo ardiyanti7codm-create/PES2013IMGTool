@@ -136,8 +136,34 @@ object DdsReplacer {
                 }
             }
             FileOutputStream(output).use { out ->
-                copyChannel(source, binStart, 16, out)
-                FileInputStream(zipped).use { it.copyTo(out, CHUNK) }
+                // Baca header BIN asli
+                val header = ByteArray(16)
+                val bb = ByteBuffer.wrap(header)
+                var pos = binStart
+
+                while (bb.hasRemaining()) {
+                    val n = source.read(bb, pos)
+                    if (n <= 0) throw Exception("Gagal membaca header BIN")
+                    pos += n
+                }
+
+                // Perbarui panjang stream ZLIB pada offset 8
+                if (zipped.length() > Int.MAX_VALUE) {
+                    throw Exception("Ukuran ZLIB terlalu besar")
+                }
+
+                ByteBuffer.wrap(header)
+                    .order(ByteOrder.LITTLE_ENDIAN)
+                    .putInt(8, zipped.length().toInt())
+
+                out.write(header)
+
+                // Tulis ZLIB baru
+                FileInputStream(zipped).use {
+                    it.copyTo(out, CHUNK)
+                }
+
+                // Pertahankan trailer asli
                 copyChannel(source, suffix, end - suffix, out)
             }
         } finally {
