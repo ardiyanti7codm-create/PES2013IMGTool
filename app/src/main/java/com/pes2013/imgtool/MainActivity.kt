@@ -6,7 +6,9 @@ import android.content.Intent
 import android.net.Uri
 import android.view.Gravity
 import android.widget.*
-import java.io.RandomAccessFile
+import java.io.FileInputStream
+import java.nio.ByteBuffer
+import java.nio.channels.FileChannel
 import java.io.BufferedOutputStream
 
 class MainActivity : Activity() {
@@ -112,46 +114,75 @@ class MainActivity : Activity() {
         if (idx == null || idx < 0 || idx > 1000000) {
             status.text = "Indeks tidak valid"; return
         }
+
         extractButton.isEnabled = false
         status.text = "Mengekstrak..."
+
         Thread {
             try {
                 val pfd = contentResolver.openFileDescriptor(source, "r")
                     ?: throw Exception("Tidak bisa membuka IMG")
-                val raf = RandomAccessFile(pfd.fileDescriptor, "r")
-                val magic = ByteArray(4)
-                raf.seek(0); raf.readFully(magic)
-                if (!magic.contentEquals(byteArrayOf(0x41,0x46,0x53,0x00))) throw Exception("Header bukan AFS")
-                raf.seek(4); val count = readU32(raf)
-                if (idx >= count) throw Exception("Indeks di luar batas. Jumlah entri: $count")
-                raf.seek(8L + idx * 8L)
-                val offset = readU32(raf)
-                val size = readU32(raf)
-                val fileLength = raf.length()
-                if (offset > fileLength || size > fileLength - offset) throw Exception("Offset/ukuran tidak valid")
-                val name = "unnamed_${idx}.bin"
-                val dir = android.provider.DocumentsContract.buildDocumentUriUsingTree(
-                    target, android.provider.DocumentsContract.getTreeDocumentId(target)
-                )
-                val doc = android.provider.DocumentsContract.createDocument(contentResolver, dir, "application/octet-stream", name)
-                    ?: throw Exception("Gagal membuat file output")
-                val input = contentResolver.openFileDescriptor(source, "r")!!
-                val inRaf = RandomAccessFile(input.fileDescriptor, "r")
-                inRaf.seek(offset)
-                contentResolver.openOutputStream(doc, "w")!!.use { os ->
-                    BufferedOutputStream(os).use { out ->
-                        val buf = ByteArray(1024 * 1024)
-                        var remaining = size
-                        while (remaining > 0) {
-                            val n = minOf(buf.size.toLong(), remaining).toInt()
-                            inRaf.readFully(buf, 0, n)
-                            out.write(buf, 0, n)
-                            remaining -= n
+                val input = FileInputStream(pfd.fileDescriptor)
+                val channel = input.channel
+
+                try {
+                    channel.position(0)
+                    val magic = ByteArray(4)
+                    readFully(channel, ByteBuffer.wrap(magic))
+
+                    if (!magic.contentEquals(byteArrayOf(0x41, 0x46, 0x53, 0x00))) {
+                        throw Exception("Header bukan AFS")
+                    }
+
+                    channel.position(4)
+                    val count = readU32(channel)
+
+                    if (idx >= count) {
+                        throw Exception("Indeks di luar batas. Jumlah entri: $count")
+                    }
+
+                    channel.position(8L + idx * 8L)
+                    val offset = readU32(channel)
+                    val size = readU32(channel)
+                    val fileLength = channel.size()
+
+                    if (offset > fileLength || size > fileLength - offset) {
+                        throw Exception("Offset/ukuran tidak valid")
+                    }
+
+                    val name = "unnamed_${idx}.bin"
+                    val dir = android.provider.DocumentsContract.buildDocumentUriUsingTree(
+                        target,
+                        android.provider.DocumentsContract.getTreeDocumentId(target)
+                    )
+                    val doc = android.provider.DocumentsContract.createDocument(
+                        contentResolver, dir, "application/octet-stream", name
+                    ) ?: throw Exception("Gagal membuat file output")
+
+                    channel.position(offset)
+
+                    contentResolver.openOutputStream(doc, "w")!!.use { os ->
+                        BufferedOutputStream(os).use { out ->
+                            val buf = ByteArray(1024 * 1024)
+                            var remaining = size
+
+                            while (remaining > 0) {
+                                val n = minOf(buf.size.toLong(), remaining).toInt()
+                                val buffer = ByteBuffer.wrap(buf, 0, n)
+                                readFully(channel, buffer)
+                                out.write(buf, 0, n)
+                                remaining -= n
+                            }
                         }
                     }
+
+                    runOnUiThread {
+                        status.text = "Berhasil: $name\nUkuran: $size byte\nJumlah entri AFS: $count"
+                    }
+                } finally {
+                    channel.close()
+                    pfd.close()
                 }
-                inRaf.close(); input.close(); raf.close(); pfd.close()
-                runOnUiThread { status.text = "Berhasil: $name\nUkuran: $size byte\nJumlah entri AFS: $count" }
             } catch (e: Exception) {
                 runOnUiThread { status.text = "Gagal: ${e.message}" }
             } finally {
@@ -160,11 +191,20 @@ class MainActivity : Activity() {
         }.start()
     }
 
-    private fun readU32(raf: RandomAccessFile): Long {
-        val b = ByteArray(4); raf.readFully(b)
-        return (b[0].toLong() and 255) or
-            ((b[1].toLong() and 255) shl 8) or
-            ((b[2].toLong() and 255) shl 16) or
-            ((b[3].toLong() and 255) shl 24)
+    private fun readFully(channel: FileChannel, buffer: ByteBuffer) {
+        while (buffer.hasRemaining()) {
+            val n = channel.read(buffer)
+            if (n < 0) throw java.io.EOFException("File IMG terpotong")
+        }
+    }
+
+    private fun readU32(channel: FileChannel): Long {
+        val b = ByteBuffer.allocate(4)
+        readFully(channel, b)
+        b.flip()
+        return (b.get().toLong() and 255) or
+            ((b.get().toLong() and 255) shl 8) or
+            ((b.get().toLong() and 255) shl 16) or
+            ((b.get().toLong() and 255) shl 24)
     }
 }
