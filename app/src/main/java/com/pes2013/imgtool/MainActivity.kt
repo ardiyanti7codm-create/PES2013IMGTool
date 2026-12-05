@@ -453,7 +453,11 @@ class MainActivity : Activity() {
     }
 
     private fun chooseBinFiles() {
-        val intent = Intent(Intent.ACTION_OPEN_DOCUMENT_TREE)
+        val intent = Intent(Intent.ACTION_OPEN_DOCUMENT_TREE).apply {
+            addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
+            addFlags(Intent.FLAG_GRANT_WRITE_URI_PERMISSION)
+            addFlags(Intent.FLAG_GRANT_PERSISTABLE_URI_PERMISSION)
+        }
         startActivityForResult(intent, pickBinFiles)
     }
 
@@ -477,6 +481,14 @@ class MainActivity : Activity() {
             if (folder == null) {
                 status.text = "Folder BIN tidak dipilih."
                 return
+            }
+            val permissionFlags = data!!.flags and (
+                Intent.FLAG_GRANT_READ_URI_PERMISSION or
+                Intent.FLAG_GRANT_WRITE_URI_PERMISSION
+            )
+            try {
+                contentResolver.takePersistableUriPermission(folder, permissionFlags)
+            } catch (_: Exception) {
             }
             selectedBinDirUri = folder
             status.text = "Folder BIN modifikasi dipilih."
