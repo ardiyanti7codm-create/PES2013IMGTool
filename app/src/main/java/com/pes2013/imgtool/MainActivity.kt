@@ -199,7 +199,7 @@ class MainActivity : Activity() {
         })
 
         root.addView(Button(this).apply {
-            text = "IMPORT DDS KE BIN BARU"
+            text = "IMPORT DDS + BUILD IMG"
             setOnClickListener { importEditedDds() }
         })
 
@@ -653,7 +653,7 @@ class MainActivity : Activity() {
                     pfd.close()
                 }
 
-                val name = "unnamed_${result.index}_modified.bin"
+                val name = "dt0c_modified.img"
                 val dir = android.provider.DocumentsContract
                     .buildDocumentUriUsingTree(
                         target,
@@ -661,18 +661,29 @@ class MainActivity : Activity() {
                     )
                 val doc = android.provider.DocumentsContract.createDocument(
                     contentResolver, dir, "application/octet-stream", name
-                ) ?: throw Exception("Gagal membuat file BIN output")
+                ) ?: throw Exception("Gagal membuat file IMG output")
 
-                contentResolver.openOutputStream(doc, "w")!!.use { output ->
-                    outputFile.inputStream().use { input ->
-                        input.copyTo(output, 1024 * 1024)
+                val pfdOut = contentResolver.openFileDescriptor(source, "r")
+                    ?: throw Exception("Tidak bisa membuka IMG sumber")
+
+                try {
+                    FileInputStream(pfdOut.fileDescriptor).channel.use { channel ->
+                        val output = contentResolver.openOutputStream(doc, "w")
+                            ?: throw Exception("Tidak bisa menulis IMG output")
+                        output.use {
+                            AfsRebuilder.build(
+                                channel, result.index, outputFile, it
+                            )
+                        }
                     }
+                } finally {
+                    pfdOut.close()
                 }
 
                 runOnUiThread {
-                    status.text = "BERHASIL IMPORT DDS!\n$name\n" +
-                        "Ukuran BIN: ${outputFile.length()} byte\n" +
-                        "IMG dan BIN asli tidak diubah."
+                    status.text = "BERHASIL BUILD IMG!\n$name\n" +
+                        "BIN ${result.index} sudah diganti.\n" +
+                        "IMG asli tetap aman."
                 }
             } catch (e: Exception) {
                 runOnUiThread {
