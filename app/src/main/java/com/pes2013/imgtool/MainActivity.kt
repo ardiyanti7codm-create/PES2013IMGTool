@@ -977,10 +977,10 @@ class MainActivity : Activity() {
                     } ?: throw Exception("Nama file BIN tidak terbaca.")
 
                     val match = Regex(
-                        "^([0-9]+)\\.bin$", RegexOption.IGNORE_CASE
+                        "^(?:.*[_-])?([0-9]+)\\.bin$", RegexOption.IGNORE_CASE
                     ).matchEntire(name)
                         ?: throw Exception(
-                            "Nama '$name' tidak valid. Gunakan contoh 1846.bin."
+                            "Nama '$name' tidak valid. Gunakan contoh unnamed_1846.bin atau 1846.bin."
                         )
 
                     val index = match.groupValues[1].toLongOrNull()
