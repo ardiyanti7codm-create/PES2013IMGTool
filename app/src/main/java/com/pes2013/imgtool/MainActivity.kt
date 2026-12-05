@@ -19,14 +19,8 @@ import java.nio.channels.FileChannel
 data class AfsEntry(val index: Long, val offset: Long, val size: Long)
 
 class MainActivity : Activity() {
-    private val pickImg = 100
-    private val pickDir = 101
-    private val pickEditedDds = 102
-    private val pickEditedDdsDir = 103
-    private val pickBinFiles = 104
-
-    private var imgUri: Uri? = null
-    private var outUri: Uri? = null
+    private var imgFile: File? = null
+    private var outDir: File? = null
 
     private lateinit var imgLabel: TextView
     private lateinit var dirLabel: TextView
@@ -54,8 +48,8 @@ class MainActivity : Activity() {
     private var ddsExporting = false
     private var ddsImporting = false
     private var selectedDdsResult: DdsResult? = null
-    private var editedDdsUri: Uri? = null
-    private var editedDdsDirUri: Uri? = null
+    private var editedDdsFile: File? = null
+    private var editedDdsDir: File? = null
     private var selectedBinDir: File? = null
 
     override fun onCreate(savedInstanceState: Bundle?) {
@@ -443,198 +437,148 @@ class MainActivity : Activity() {
             layoutParams = LinearLayout.LayoutParams(1, h)
         }
 
-    private fun chooseImg() {
-        val i = Intent(Intent.ACTION_OPEN_DOCUMENT).apply {
-            addCategory(Intent.CATEGORY_OPENABLE)
-            type = "*/*"
-            addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
-            addFlags(Intent.FLAG_GRANT_WRITE_URI_PERMISSION)
-            addFlags(Intent.FLAG_GRANT_PERSISTABLE_URI_PERMISSION)
-        }
-        startActivityForResult(i, pickImg)
-    }
-
-    private fun chooseBinFiles() {
+    private fun ensureStoragePermission(): Boolean {
         if (android.os.Build.VERSION.SDK_INT >= 30 &&
             !Environment.isExternalStorageManager()
         ) {
-            val intent = Intent(
-                Settings.ACTION_MANAGE_APP_ALL_FILES_ACCESS_PERMISSION,
-                Uri.parse("package:$packageName")
-            )
-            startActivity(intent)
-            status.text = "Aktifkan izin Akses semua file, lalu tekan tombol pilih folder BIN lagi."
-            return
-        }
+            try {
+                val intent = Intent(
+                    Settings.ACTION_MANAGE_APP_ALL_FILES_ACCESS_PERMISSION,
+                    Uri.parse("package:$packageName")
+                )
+                startActivity(intent)
+            } catch (_: Exception) {
+                startActivity(
+                    Intent(Settings.ACTION_MANAGE_ALL_FILES_ACCESS_PERMISSION)
+                )
+            }
 
-        showBinFolderPicker(Environment.getExternalStorageDirectory())
+            status.text =
+                "Aktifkan Akses semua file, lalu kembali dan tekan tombol pilihan lagi."
+            return false
+        }
+        return true
     }
 
-    private fun showBinFolderPicker(folder: File) {
-        val root = Environment.getExternalStorageDirectory()
-        val dirs = folder.listFiles()
-            ?.filter { it.isDirectory && it.canRead() }
-            ?.sortedBy { it.name.lowercase() }
-            ?: emptyList()
+    private fun chooseImg() {
+        if (!ensureStoragePermission()) return
 
-        val labels = mutableListOf<String>()
-        val targets = mutableListOf<File>()
-
-        if (folder.absolutePath != root.absolutePath && folder.parentFile != null) {
-            labels.add("⬅ ..")
-            targets.add(folder.parentFile!!)
+        InternalFileExplorer.show(
+            activity = this,
+            startAt = Environment.getExternalStorageDirectory(),
+            title = "PILIH FILE IMG",
+            selectDirectories = false,
+            extensions = setOf("img", "afs")
+        ) { file ->
+            imgFile = file
+            imgLabel.text = file.name
+            status.text = "IMG dipilih: ${file.absolutePath}"
+            extractButton.isEnabled = outDir != null
+            scanButton.isEnabled = true
+            ddsScanButton?.isEnabled = true
         }
-
-        for (dir in dirs) {
-            labels.add("📁 " + dir.name)
-            targets.add(dir)
-        }
-
-        android.app.AlertDialog.Builder(this)
-            .setTitle("Pilih folder BIN\n${folder.absolutePath}")
-            .setItems(labels.toTypedArray()) { _, which ->
-                showBinFolderPicker(targets[which])
-            }
-            .setPositiveButton("PILIH FOLDER INI") { _, _ ->
-                selectedBinDir = folder
-                status.text = "Folder BIN dipilih: ${folder.absolutePath}"
-            }
-            .setNegativeButton("BATAL", null)
-            .show()
     }
 
     private fun chooseDir() {
-        val i = Intent(Intent.ACTION_OPEN_DOCUMENT_TREE)
-        startActivityForResult(i, pickDir)
+        if (!ensureStoragePermission()) return
+
+        InternalFileExplorer.show(
+            activity = this,
+            startAt = Environment.getExternalStorageDirectory(),
+            title = "PILIH FOLDER HASIL",
+            selectDirectories = true
+        ) { folder ->
+            outDir = folder
+            dirLabel.text = folder.absolutePath
+            status.text = "Folder output dipilih: ${folder.absolutePath}"
+            extractButton.isEnabled = imgFile != null
+        }
     }
 
-    @Deprecated("Deprecated in Android API")
-    override fun onActivityResult(
-        requestCode: Int,
-        resultCode: Int,
-        data: Intent?
-    ) {
-        super.onActivityResult(requestCode, resultCode, data)
+    private fun chooseEditedDds() {
+        if (!ensureStoragePermission()) return
 
-        if (resultCode != RESULT_OK) return
-
-        val uri = data?.data ?: return
-
-        if (requestCode == pickImg) {
-            val requiredFlags =
-                Intent.FLAG_GRANT_READ_URI_PERMISSION or
-                Intent.FLAG_GRANT_WRITE_URI_PERMISSION
-            val grantedFlags = data!!.flags and requiredFlags
-
-            if (grantedFlags != requiredFlags) {
-                imgUri = null
-                imgLabel.text = "IMG belum dipilih"
-                status.text = "Penyedia file tidak memberikan izin baca dan tulis."
-            } else {
-                try {
-                    contentResolver.takePersistableUriPermission(
-                        uri, grantedFlags
-                    )
-                    imgUri = uri
-                    imgLabel.text = uri.lastPathSegment ?: uri.toString()
-                } catch (e: Exception) {
-                    imgUri = null
-                    status.text = "Izin IMG gagal disimpan: ${e.message}"
-                }
-            }
-        } else if (requestCode == pickDir) {
-            outUri = uri
-            contentResolver.takePersistableUriPermission(
-                uri,
-                Intent.FLAG_GRANT_READ_URI_PERMISSION or
-                    Intent.FLAG_GRANT_WRITE_URI_PERMISSION
-            )
-            dirLabel.text = uri.lastPathSegment ?: uri.toString()
-        } else if (requestCode == pickEditedDdsDir) {
-            editedDdsDirUri = uri
-            try {
-                val flags = data!!.flags and
-                    (Intent.FLAG_GRANT_READ_URI_PERMISSION or
-                     Intent.FLAG_GRANT_WRITE_URI_PERMISSION)
-                contentResolver.takePersistableUriPermission(uri, flags)
-            } catch (e: Exception) {
-                editedDdsDirUri = null
-                status.text = "Izin folder DDS gagal disimpan: ${e.message}"
-            }
-            if (editedDdsDirUri != null) {
-                status.text = "Folder DDS modifikasi dipilih."
-            }
-        } else if (requestCode == pickEditedDds) {
-            editedDdsUri = uri
-            try {
-                contentResolver.takePersistableUriPermission(
-                    uri, Intent.FLAG_GRANT_READ_URI_PERMISSION
-                )
-            } catch (_: Exception) {}
-            status.text = "DDS modifikasi dipilih."
+        InternalFileExplorer.show(
+            activity = this,
+            startAt = Environment.getExternalStorageDirectory(),
+            title = "PILIH FILE DDS MODIFIKASI",
+            selectDirectories = false,
+            extensions = setOf("dds")
+        ) { file ->
+            editedDdsFile = file
+            status.text = "DDS modifikasi dipilih: ${file.name}"
         }
+    }
 
-        extractButton.isEnabled = imgUri != null && outUri != null
-        scanButton.isEnabled = imgUri != null
-        ddsScanButton?.isEnabled = imgUri != null
+    private fun chooseEditedDdsFolder() {
+        if (!ensureStoragePermission()) return
+
+        InternalFileExplorer.show(
+            activity = this,
+            startAt = Environment.getExternalStorageDirectory(),
+            title = "PILIH FOLDER DDS MODIFIKASI",
+            selectDirectories = true
+        ) { folder ->
+            editedDdsDir = folder
+            status.text = "Folder DDS modifikasi: ${folder.absolutePath}"
+        }
+    }
+
+    private fun chooseBinFiles() {
+        if (!ensureStoragePermission()) return
+
+        InternalFileExplorer.show(
+            activity = this,
+            startAt = Environment.getExternalStorageDirectory(),
+            title = "PILIH FOLDER BIN MODIFIKASI",
+            selectDirectories = true
+        ) { folder ->
+            selectedBinDir = folder
+            status.text = "Folder BIN dipilih: ${folder.absolutePath}"
+        }
+    }
+override fun onResume() {
+        super.onResume()
+        if (this::status.isInitialized &&
+            android.os.Build.VERSION.SDK_INT >= 30 &&
+            Environment.isExternalStorageManager()
+        ) {
+            status.text = "Izin Akses semua file aktif."
+        }
     }
 
     private fun scanImg() {
-        val source = imgUri ?: return
-
+        val source = imgFile ?: return
         scanButton.isEnabled = false
         status.text = "Membaca daftar isi IMG..."
 
         Thread {
             try {
-                val pfd = contentResolver.openFileDescriptor(source, "r")
-                    ?: throw Exception("Tidak bisa membuka IMG")
-
-                val input = FileInputStream(pfd.fileDescriptor)
-                val channel = input.channel
-
-                val entries = try {
+                val entries = source.inputStream().channel.use { channel ->
                     channel.position(0)
-
                     val magic = ByteArray(4)
                     readFully(channel, ByteBuffer.wrap(magic))
-
-                    if (!magic.contentEquals(
-                        byteArrayOf(0x41, 0x46, 0x53, 0x00)
-                    )) {
+                    if (!magic.contentEquals(byteArrayOf(0x41, 0x46, 0x53, 0x00))) {
                         throw Exception("Header bukan AFS")
                     }
-
                     channel.position(4)
                     val count = readU32(channel)
-
                     if (count <= 0 || count > 1000000) {
                         throw Exception("Jumlah entri AFS tidak valid")
                     }
-
                     val result = ArrayList<AfsEntry>()
-
                     for (i in 0 until count) {
                         channel.position(8L + i * 8L)
-                        val offset = readU32(channel)
-                        val size = readU32(channel)
-
-                        result.add(AfsEntry(i, offset, size))
+                        result.add(AfsEntry(i, readU32(channel), readU32(channel)))
                     }
-
                     result
-                } finally {
-                    channel.close()
-                    pfd.close()
                 }
-
                 runOnUiThread {
                     allEntries = entries
                     filterEntries(searchInput.text.toString())
                     status.text = "Selesai membaca ${entries.size} entri AFS."
                     scanButton.isEnabled = true
                 }
-
             } catch (e: Exception) {
                 runOnUiThread {
                     status.text = "Gagal membaca IMG: ${e.message}"
@@ -645,9 +589,8 @@ class MainActivity : Activity() {
     }
 
     private fun startDdsScan() {
-        val source = imgUri ?: return
+        val source = imgFile ?: return
         if (ddsScanning || ddsExporting || ddsImporting) return
-
         scanCancelled = false
         ddsScanning = true
         ddsResults.clear()
@@ -663,7 +606,6 @@ class MainActivity : Activity() {
         Thread {
             var found = 0
             var completed = false
-
             try {
                 val tempDir = File(cacheDir, "pes_dds_temp")
                 if (tempDir.exists()) {
@@ -672,82 +614,65 @@ class MainActivity : Activity() {
                     tempDir.mkdirs()
                 }
 
-                val pfd = contentResolver.openFileDescriptor(source, "r")
-                    ?: throw Exception("Tidak bisa membuka IMG")
-
-                try {
-                    FileInputStream(pfd.fileDescriptor).channel.use { channel ->
-                        channel.position(0)
-                        val magic = ByteArray(4)
-                        readFully(channel, ByteBuffer.wrap(magic))
-
-                        if (!magic.contentEquals(
-                            byteArrayOf(0x41, 0x46, 0x53, 0x00)
-                        )) throw Exception("Header bukan AFS")
-
-                        channel.position(4)
-                        val count = readU32(channel)
-                        if (count <= 0 || count > 1000000) {
-                            throw Exception("Jumlah entri AFS tidak valid")
-                        }
-
-                        for (i in 0 until count) {
-                            if (scanCancelled) break
-
-                            val percent = ((i + 1) * 100L / count).toInt()
-                            runOnUiThread {
-                                ddsProgress?.progress = percent
-                                status.text = "Memindai BIN ${i + 1} dari $count ($percent%)"
-                            }
-
-                            channel.position(8L + i * 8L)
-                            val offset = readU32(channel)
-                            val size = readU32(channel)
-
-                            if (size <= 0 || offset > channel.size() ||
-                                size > channel.size() - offset) continue
-
-                            DdsScanner.scanEntry(
-                                source = channel,
-                                index = i,
-                                start = offset,
-                                length = size,
-                                tempDir = tempDir,
-                                onFound = { result ->
-                                    synchronized(ddsResults) {
-                                        ddsResults.add(result)
-                                        found++
-                                    }
-                                    runOnUiThread {
-                                        filterDdsResults(
-                                            ddsSearchInput.text.toString()
-                                        )
-                                    }
-                                },
-                                shouldCancel = { scanCancelled }
-                            )
-                        }
-                        completed = !scanCancelled
+                source.inputStream().channel.use { channel ->
+                    channel.position(0)
+                    val magic = ByteArray(4)
+                    readFully(channel, ByteBuffer.wrap(magic))
+                    if (!magic.contentEquals(byteArrayOf(0x41, 0x46, 0x53, 0x00))) {
+                        throw Exception("Header bukan AFS")
                     }
-                } finally {
-                    pfd.close()
+                    channel.position(4)
+                    val count = readU32(channel)
+                    if (count <= 0 || count > 1000000) {
+                        throw Exception("Jumlah entri AFS tidak valid")
+                    }
+
+                    for (i in 0 until count) {
+                        if (scanCancelled) break
+                        val percent = ((i + 1) * 100L / count).toInt()
+                        runOnUiThread {
+                            ddsProgress?.progress = percent
+                            status.text = "Memindai BIN ${i + 1} dari $count ($percent%)"
+                        }
+                        channel.position(8L + i * 8L)
+                        val offset = readU32(channel)
+                        val size = readU32(channel)
+                        if (size <= 0 || offset > channel.size() ||
+                            size > channel.size() - offset
+                        ) continue
+
+                        DdsScanner.scanEntry(
+                            source = channel,
+                            index = i,
+                            start = offset,
+                            length = size,
+                            tempDir = tempDir,
+                            onFound = { result ->
+                                synchronized(ddsResults) {
+                                    ddsResults.add(result)
+                                    found++
+                                }
+                                runOnUiThread {
+                                    filterDdsResults(ddsSearchInput.text.toString())
+                                }
+                            },
+                            shouldCancel = { scanCancelled }
+                        )
+                    }
+                    completed = !scanCancelled
                 }
             } catch (e: Exception) {
-                runOnUiThread {
-                    status.text = "Gagal scan DDS: ${e.message}"
-                }
+                runOnUiThread { status.text = "Gagal scan DDS: ${e.message}" }
             } finally {
                 runOnUiThread {
                     ddsScanning = false
-                    ddsScanButton?.isEnabled = imgUri != null
+                    ddsScanButton?.isEnabled = imgFile != null
                     ddsCancelButton?.isEnabled = false
                     status.text = if (completed) {
                         "Pemindaian selesai. Ditemukan $found DDS."
                     } else if (scanCancelled) {
                         "Pemindaian dibatalkan. Ditemukan $found DDS."
-                    } else {
-                        status.text
-                    }
+                    } else status.text
                 }
             }
         }.start()
@@ -755,63 +680,40 @@ class MainActivity : Activity() {
 
     private fun exportDds(position: Int) {
         if (ddsScanning || ddsExporting) return
-
-        val source = imgUri ?: return
-        val target = outUri ?: run {
+        val source = imgFile ?: return
+        val target = outDir ?: run {
             status.text = "Pilih folder output terlebih dahulu."
             return
         }
-
         val result = displayedDdsResults.getOrNull(position) ?: return
-
         ddsExporting = true
         status.text = "Mengekspor DDS..."
 
         Thread {
             var tempOutput: File? = null
-
             try {
+                if (!target.isDirectory || !target.canWrite()) {
+                    throw Exception("Folder output tidak bisa ditulis.")
+                }
                 val tempFile = File.createTempFile("pes_export_", ".dds", cacheDir)
                 tempOutput = tempFile
-
-                val pfd = contentResolver.openFileDescriptor(source, "r")
-                    ?: throw Exception("Tidak bisa membuka IMG")
-
-                try {
-                    FileInputStream(pfd.fileDescriptor).channel.use { channel ->
-                        DdsScanner.extract(channel, result, tempFile)
-                    }
-                } finally {
-                    pfd.close()
+                source.inputStream().channel.use { channel ->
+                    DdsScanner.extract(channel, result, tempFile)
                 }
-
                 val name = "unnamed_${result.index}_${result.width}x${result.height}.dds"
-                val dir = android.provider.DocumentsContract
-                    .buildDocumentUriUsingTree(
-                        target,
-                        android.provider.DocumentsContract.getTreeDocumentId(target)
-                    )
-
-                val doc = android.provider.DocumentsContract.createDocument(
-                    contentResolver,
-                    dir,
-                    "application/octet-stream",
-                    name
-                ) ?: throw Exception("Gagal membuat file DDS")
-
-                contentResolver.openOutputStream(doc, "w")!!.use { output ->
-                    FileInputStream(tempFile).use { input ->
+                val outputFile = File(target, name)
+                FileInputStream(tempFile).use { input ->
+                    FileOutputStream(outputFile).use { output ->
                         input.copyTo(output, 64 * 1024)
                     }
                 }
-
                 runOnUiThread {
-                    status.text = "Berhasil mengekspor:\n$name\n${tempFile.length()} byte"
+                    status.text = "Berhasil mengekspor:
+$name
+${outputFile.length()} byte"
                 }
             } catch (e: Exception) {
-                runOnUiThread {
-                    status.text = "Gagal ekspor DDS: ${e.message}"
-                }
+                runOnUiThread { status.text = "Gagal ekspor DDS: ${e.message}" }
             } finally {
                 tempOutput?.delete()
                 runOnUiThread { ddsExporting = false }
@@ -819,145 +721,91 @@ class MainActivity : Activity() {
         }.start()
     }
 
-    private fun chooseEditedDds() {
-        val intent = Intent(Intent.ACTION_OPEN_DOCUMENT).apply {
-            addCategory(Intent.CATEGORY_OPENABLE)
-            type = "*/*"
-            addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
-            addFlags(Intent.FLAG_GRANT_PERSISTABLE_URI_PERMISSION)
-        }
-        startActivityForResult(intent, pickEditedDds)
-    }
-
     private fun exportSelectedDds() {
         if (ddsScanning || ddsExporting || ddsImporting) {
             status.text = "Tunggu proses sebelumnya selesai."
             return
         }
-
         val selected = if (selectedDdsKeys.isNotEmpty()) {
-            ddsResults.filter {
-                selectedDdsKeys.contains(Pair(it.index, it.offset))
-            }
+            ddsResults.filter { selectedDdsKeys.contains(Pair(it.index, it.offset)) }
         } else {
             listOfNotNull(selectedDdsResult)
         }
-
         if (selected.isEmpty()) {
             status.text = "Centang DDS atau pilih satu DDS terlebih dahulu."
             return
         }
-
-        val source = imgUri ?: return
-        val target = outUri ?: run {
+        val source = imgFile ?: return
+        val target = outDir ?: run {
             status.text = "Pilih folder output terlebih dahulu."
             return
         }
-
         ddsExporting = true
         status.text = "Menyiapkan ekspor ${selected.size} DDS..."
 
         Thread {
             val successes = mutableListOf<String>()
             val failures = mutableListOf<String>()
-
             try {
-                val dir = android.provider.DocumentsContract
-                    .buildDocumentUriUsingTree(
-                        target,
-                        android.provider.DocumentsContract.getTreeDocumentId(target)
-                    )
-
-                val pfd = contentResolver.openFileDescriptor(source, "r")
-                    ?: throw Exception("Tidak bisa membuka IMG")
-
-                try {
-                    FileInputStream(pfd.fileDescriptor).channel.use { channel ->
-                        selected.forEachIndexed { position, result ->
-                            var tempFile: File? = null
-
-                            runOnUiThread {
-                                status.text =
-                                    "Ekspor DDS ${position + 1}/${selected.size}: BIN ${result.index}"
+                if (!target.isDirectory || !target.canWrite()) {
+                    throw Exception("Folder output tidak bisa ditulis.")
+                }
+                source.inputStream().channel.use { channel ->
+                    selected.forEachIndexed { position, result ->
+                        var tempFile: File? = null
+                        runOnUiThread {
+                            status.text = "Ekspor DDS ${position + 1}/${selected.size}: BIN ${result.index}"
+                        }
+                        try {
+                            tempFile = File.createTempFile("pes_export_", ".dds", cacheDir)
+                            DdsScanner.extract(channel, result, tempFile)
+                            val name = "unnamed_${result.index}_${result.width}x${result.height}.dds"
+                            val outputFile = File(target, name)
+                            FileInputStream(tempFile).use { input ->
+                                FileOutputStream(outputFile).use { output ->
+                                    input.copyTo(output, 64 * 1024)
+                                }
                             }
-
-                            try {
-                                tempFile = File.createTempFile(
-                                    "pes_export_", ".dds", cacheDir
-                                )
-
-                                DdsScanner.extract(channel, result, tempFile)
-
-                                val name =
-                                    "unnamed_${result.index}_${result.width}x${result.height}.dds"
-
-                                val doc = android.provider.DocumentsContract
-                                    .createDocument(
-                                        contentResolver,
-                                        dir,
-                                        "application/octet-stream",
-                                        name
-                                    ) ?: throw Exception("Gagal membuat file output")
-
-                                contentResolver.openOutputStream(doc, "w")?.use { output ->
-                                    FileInputStream(tempFile).use { input ->
-                                        input.copyTo(output, 64 * 1024)
-                                    }
-                                } ?: throw Exception("Gagal membuka file output")
-
-                                successes.add(name)
-                            } catch (e: Exception) {
-                                failures.add(
-                                    "BIN ${result.index}, offset ${result.offset}: ${e.message}"
-                                )
-                            } finally {
-                                tempFile?.delete()
-                            }
+                            successes.add(name)
+                        } catch (e: Exception) {
+                            failures.add("BIN ${result.index}, offset ${result.offset}: ${e.message}")
+                        } finally {
+                            tempFile?.delete()
                         }
                     }
-                } finally {
-                    pfd.close()
                 }
-
                 runOnUiThread {
                     status.text = buildString {
                         append("Ekspor DDS selesai.")
-                        append("\nBerhasil: ${successes.size}")
-                        append("\nGagal: ${failures.size}")
+                        append("
+Berhasil: ${successes.size}")
+                        append("
+Gagal: ${failures.size}")
                         if (successes.isNotEmpty()) {
-                            append("\n\n")
-                            append(successes.take(8).joinToString("\n"))
+                            append("
+
+")
+                            append(successes.take(8).joinToString("
+"))
                         }
                         if (failures.isNotEmpty()) {
-                            append("\n\n")
-                            append(failures.take(8).joinToString("\n"))
+                            append("
+
+")
+                            append(failures.take(8).joinToString("
+"))
                         }
-                        if (successes.size + failures.size > 16) {
-                            append("\n...dan item lainnya.")
-                        }
+                        if (successes.size + failures.size > 16) append("
+...dan item lainnya.")
                     }
                 }
             } catch (e: Exception) {
-                runOnUiThread {
-                    status.text = "Ekspor DDS gagal: ${e.message}"
-                }
+                runOnUiThread { status.text = "Ekspor DDS gagal: ${e.message}" }
             } finally {
-                runOnUiThread {
-                    ddsExporting = false
-                }
+                runOnUiThread { ddsExporting = false }
             }
         }.start()
     }
-
-
-    private fun chooseEditedDdsFolder() {
-        val intent = Intent(Intent.ACTION_OPEN_DOCUMENT_TREE).apply {
-            addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
-            addFlags(Intent.FLAG_GRANT_PERSISTABLE_URI_PERMISSION)
-        }
-        startActivityForResult(intent, pickEditedDdsDir)
-    }
-
 
     private fun importSelectedBinFiles() {
         if (ddsScanning || ddsExporting || ddsImporting) {
@@ -965,7 +813,7 @@ class MainActivity : Activity() {
             return
         }
 
-        val source = imgUri ?: run {
+        val source = imgFile ?: run {
             status.text = "Pilih IMG asli terlebih dahulu."
             return
         }
@@ -982,14 +830,17 @@ class MainActivity : Activity() {
             try {
                 val replacements = linkedMapOf<Long, File>()
                 val binFiles = folder.listFiles()
-                    ?.filter { it.isFile && it.name.endsWith(".bin", ignoreCase = true) }
-                    ?: throw Exception("Tidak bisa membaca isi folder: ${folder.absolutePath}")
+                    ?.filter {
+                        it.isFile && it.name.endsWith(".bin", ignoreCase = true)
+                    }
+                    ?: throw Exception(
+                        "Tidak bisa membaca isi folder: ${folder.absolutePath}"
+                    )
 
                 for (binFile in binFiles) {
                     val name = binFile.name
-
                     val match = Regex(
-                        "^(?:.*[_-])?([0-9]+)\\.bin$",
+                        """^(?:.*[_-])?([0-9]+)\.bin$""",
                         RegexOption.IGNORE_CASE
                     ).matchEntire(name) ?: throw Exception(
                         "Nama BIN tidak valid: $name"
@@ -1023,28 +874,22 @@ class MainActivity : Activity() {
                     throw Exception("Tidak ditemukan file BIN di folder.")
                 }
 
-                val imgFile = File.createTempFile(
+                val rebuiltImg = File.createTempFile(
                     "pes_bin_rebuilt_", ".img", cacheDir
                 )
-                temps.add(imgFile)
+                temps.add(rebuiltImg)
 
-                val pfd = contentResolver.openFileDescriptor(source, "r")
-                    ?: throw Exception("Tidak bisa membaca IMG asli.")
-                try {
-                    FileInputStream(pfd.fileDescriptor).channel.use { channel ->
-                        FileOutputStream(imgFile).use { output ->
-                            AfsRebuilder.buildMany(channel, replacements, output)
-                        }
+                FileInputStream(source).channel.use { channel ->
+                    FileOutputStream(rebuiltImg).use { output ->
+                        AfsRebuilder.buildMany(channel, replacements, output)
                     }
-                } finally {
-                    pfd.close()
                 }
 
-                if (imgFile.length() < 8L) {
+                if (rebuiltImg.length() < 8L) {
                     throw Exception("IMG hasil rebuild tidak valid.")
                 }
 
-                FileInputStream(imgFile).use { input ->
+                FileInputStream(rebuiltImg).use { input ->
                     val magic = ByteArray(4)
                     var pos = 0
                     while (pos < 4) {
@@ -1059,16 +904,15 @@ class MainActivity : Activity() {
                     }
                 }
 
-                val written =
-                    contentResolver.openOutputStream(source, "rwt")?.use { output ->
-                        imgFile.inputStream().use { input ->
-                            val count = input.copyTo(output, 1024 * 1024)
-                            output.flush()
-                            count
-                        }
-                    } ?: throw Exception("IMG tidak mendukung penulisan.")
+                val written = FileOutputStream(source).use { output ->
+                    rebuiltImg.inputStream().use { input ->
+                        val count = input.copyTo(output, 1024 * 1024)
+                        output.flush()
+                        count
+                    }
+                }
 
-                if (written != imgFile.length()) {
+                if (written != rebuiltImg.length()) {
                     throw Exception("Penulisan IMG tidak lengkap.")
                 }
 
@@ -1108,15 +952,15 @@ class MainActivity : Activity() {
             return
         }
 
-        val source = imgUri ?: run {
+        val source = imgFile ?: run {
             status.text = "Pilih IMG asli terlebih dahulu."
             return
         }
-        val folder = editedDdsDirUri ?: run {
+        val folder = editedDdsDir ?: run {
             status.text = "Pilih folder DDS modifikasi terlebih dahulu."
             return
         }
-        val backupFolder = outUri ?: run {
+        val backupFolder = outDir ?: run {
             status.text = "Pilih folder output untuk menyimpan backup IMG."
             return
         }
@@ -1136,231 +980,196 @@ class MainActivity : Activity() {
 
         Thread {
             val temporaryFiles = mutableListOf<File>()
-            var backupUri: Uri? = null
+            var backupFile: File? = null
             var backupComplete = false
 
             try {
-                // Daftar file langsung di dalam folder DDS yang dipilih.
-                val treeId =
-                    android.provider.DocumentsContract.getTreeDocumentId(folder)
-                val childrenUri =
-                    android.provider.DocumentsContract.buildChildDocumentsUriUsingTree(
-                        folder, treeId
-                    )
+                // Daftar file langsung di dalam folder DDS.
+                val children = folder.listFiles()
+                    ?: throw Exception("Tidak bisa membaca isi folder DDS.")
 
-                val filesByName = mutableMapOf<String, MutableList<Uri>>()
-                val projection = arrayOf(
-                    android.provider.DocumentsContract.Document.COLUMN_DOCUMENT_ID,
-                    android.provider.DocumentsContract.Document.COLUMN_DISPLAY_NAME,
-                    android.provider.DocumentsContract.Document.COLUMN_MIME_TYPE
-                )
-
-                contentResolver.query(
-                    childrenUri, projection, null, null, null
-                )?.use { cursor ->
-                    val idColumn = cursor.getColumnIndexOrThrow(
-                        android.provider.DocumentsContract.Document.COLUMN_DOCUMENT_ID
-                    )
-                    val nameColumn = cursor.getColumnIndexOrThrow(
-                        android.provider.DocumentsContract.Document.COLUMN_DISPLAY_NAME
-                    )
-                    val mimeColumn = cursor.getColumnIndexOrThrow(
-                        android.provider.DocumentsContract.Document.COLUMN_MIME_TYPE
-                    )
-
-                    while (cursor.moveToNext()) {
-                        val name = cursor.getString(nameColumn) ?: continue
-                        val mime = cursor.getString(mimeColumn) ?: ""
-                        if (mime == android.provider.DocumentsContract.Document.MIME_TYPE_DIR) {
-                            continue
-                        }
-
-                        val documentId = cursor.getString(idColumn)
-                        val fileUri =
-                            android.provider.DocumentsContract.buildDocumentUriUsingTree(
-                                folder, documentId
-                            )
-                        filesByName.getOrPut(name) { mutableListOf() }.add(fileUri)
-                    }
-                } ?: throw Exception("Tidak bisa membaca isi folder DDS.")
+                val filesByName = children
+                    .filter { it.isFile }
+                    .groupBy { it.name }
 
                 // Validasi semua nama sebelum membuat BIN pengganti.
-                val matchedUris = mutableMapOf<String, Uri>()
+                val matchedFiles = mutableMapOf<String, File>()
+
                 for (name in expectedNames) {
                     val matches = filesByName[name] ?: emptyList()
+
                     if (matches.isEmpty()) {
                         throw Exception("File DDS tidak ditemukan: $name")
                     }
                     if (matches.size != 1) {
                         throw Exception("Nama file DDS ambigu: $name")
                     }
-                    matchedUris[name] = matches.single()
+
+                    matchedFiles[name] = matches.single()
                 }
 
                 val replacementsByBin = linkedMapOf<Long, File>()
-
-                // Bangun ulang tiap BIN satu kali, meskipun berisi banyak DDS.
                 val groups = selected.groupBy { it.index }.toSortedMap()
 
-                val pfdRead = contentResolver.openFileDescriptor(source, "r")
-                    ?: throw Exception("Tidak bisa membaca IMG asli.")
+                // Bangun ulang tiap BIN satu kali.
+                FileInputStream(source).channel.use { channel ->
+                    channel.position(0)
 
-                try {
-                    FileInputStream(pfdRead.fileDescriptor).channel.use { channel ->
-                        channel.position(0)
-                        val magic = ByteArray(4)
-                        readFully(channel, ByteBuffer.wrap(magic))
-
-                        if (!magic.contentEquals(
-                            byteArrayOf(0x41, 0x46, 0x53, 0x00)
-                        )) throw Exception("Header IMG bukan AFS.")
-
-                        channel.position(4)
-                        val count = readU32(channel)
-
-                        for ((binIndex, results) in groups) {
-                            if (binIndex < 0 || binIndex >= count) {
-                                throw Exception("Indeks BIN tidak valid: $binIndex")
-                            }
-
-                            channel.position(8L + binIndex * 8L)
-                            val binStart = readU32(channel)
-                            val binSize = readU32(channel)
-
-                            if (binStart > channel.size() ||
-                                binSize > channel.size() - binStart) {
-                                throw Exception("Offset/ukuran BIN $binIndex tidak valid.")
-                            }
-
-                            val replacements = mutableListOf<Pair<DdsResult, File>>()
-
-                            for (result in results) {
-                                val name =
-                                    "unnamed_${result.index}_${result.width}x${result.height}.dds"
-                                val editedFile = File.createTempFile(
-                                    "pes_batch_edited_", ".dds", cacheDir
-                                )
-                                temporaryFiles.add(editedFile)
-
-                                val inputUri = matchedUris[name]
-                                    ?: throw Exception("File tidak cocok: $name")
-
-                                contentResolver.openInputStream(inputUri)?.use { input ->
-                                    editedFile.outputStream().use { output ->
-                                        input.copyTo(output, 65536)
-                                    }
-                                } ?: throw Exception("Tidak bisa membaca $name")
-
-                                if (!editedFile.isFile || editedFile.length() == 0L) {
-                                    throw Exception("DDS kosong: $name")
-                                }
-
-                                replacements.add(result to editedFile)
-                            }
-
-                            val rebuiltBin = File.createTempFile(
-                                "pes_batch_bin_", ".bin", cacheDir
-                            )
-                            temporaryFiles.add(rebuiltBin)
-
-                            DdsReplacer.replaceMany(
-                                channel, binStart, binSize,
-                                replacements, rebuiltBin
-                            )
-
-                            replacementsByBin[binIndex] = rebuiltBin
-                        }
-                    }
-                } finally {
-                    pfdRead.close()
-                }
-
-                // Bangun IMG lengkap satu kali setelah seluruh BIN berhasil.
-                val imgFile = File.createTempFile(
-                    "pes_batch_rebuilt_", ".img", cacheDir
-                )
-                temporaryFiles.add(imgFile)
-
-                val pfdBuild = contentResolver.openFileDescriptor(source, "r")
-                    ?: throw Exception("Tidak bisa membaca ulang IMG asli.")
-
-                try {
-                    FileInputStream(pfdBuild.fileDescriptor).channel.use { channel ->
-                        FileOutputStream(imgFile).use { output ->
-                            AfsRebuilder.buildMany(
-                                channel, replacementsByBin, output
-                            )
-                        }
-                    }
-                } finally {
-                    pfdBuild.close()
-                }
-
-                if (!imgFile.isFile || imgFile.length() < 8L) {
-                    throw Exception("IMG hasil rebuild kosong atau tidak lengkap.")
-                }
-
-                FileInputStream(imgFile).use { input ->
                     val magic = ByteArray(4)
-                    var position = 0
-                    while (position < magic.size) {
-                        val n = input.read(magic, position, magic.size - position)
-                        if (n < 0) throw Exception("Header IMG hasil terpotong.")
-                        position += n
-                    }
+                    readFully(channel, ByteBuffer.wrap(magic))
+
                     if (!magic.contentEquals(
                         byteArrayOf(0x41, 0x46, 0x53, 0x00)
-                    )) throw Exception("Validasi header IMG hasil gagal.")
+                    )) throw Exception("Header IMG bukan AFS.")
+
+                    channel.position(4)
+                    val count = readU32(channel)
+
+                    for ((binIndex, results) in groups) {
+                        if (binIndex < 0 || binIndex >= count) {
+                            throw Exception("Indeks BIN tidak valid: $binIndex")
+                        }
+
+                        channel.position(8L + binIndex * 8L)
+                        val binStart = readU32(channel)
+                        val binSize = readU32(channel)
+
+                        if (binStart > channel.size() ||
+                            binSize > channel.size() - binStart) {
+                            throw Exception(
+                                "Offset/ukuran BIN $binIndex tidak valid."
+                            )
+                        }
+
+                        val replacements =
+                            mutableListOf<Pair<DdsResult, File>>()
+
+                        for (result in results) {
+                            val name =
+                                "unnamed_${result.index}_${result.width}x${result.height}.dds"
+
+                            val editedFile = File.createTempFile(
+                                "pes_batch_edited_", ".dds", cacheDir
+                            )
+                            temporaryFiles.add(editedFile)
+
+                            val inputFile = matchedFiles[name]
+                                ?: throw Exception("File tidak cocok: $name")
+
+                            inputFile.inputStream().use { input ->
+                                editedFile.outputStream().use { output ->
+                                    input.copyTo(output, 65536)
+                                }
+                            }
+
+                            if (!editedFile.isFile ||
+                                editedFile.length() == 0L) {
+                                throw Exception("DDS kosong: $name")
+                            }
+
+                            replacements.add(result to editedFile)
+                        }
+
+                        val rebuiltBin = File.createTempFile(
+                            "pes_batch_bin_", ".bin", cacheDir
+                        )
+                        temporaryFiles.add(rebuiltBin)
+
+                        DdsReplacer.replaceMany(
+                            channel, binStart, binSize,
+                            replacements, rebuiltBin
+                        )
+
+                        replacementsByBin[binIndex] = rebuiltBin
+                    }
                 }
 
-                // Buat backup lengkap sebelum IMG asli boleh ditimpa.
-                val backupTreeId =
-                    android.provider.DocumentsContract.getTreeDocumentId(backupFolder)
-                val backupParent =
-                    android.provider.DocumentsContract.buildDocumentUriUsingTree(
-                        backupFolder, backupTreeId
+                // Bangun IMG lengkap di cache.
+                val rebuiltImg = File.createTempFile(
+                    "pes_batch_rebuilt_", ".img", cacheDir
+                )
+                temporaryFiles.add(rebuiltImg)
+
+                FileInputStream(source).channel.use { channel ->
+                    FileOutputStream(rebuiltImg).use { output ->
+                        AfsRebuilder.buildMany(
+                            channel, replacementsByBin, output
+                        )
+                    }
+                }
+
+                if (!rebuiltImg.isFile || rebuiltImg.length() < 8L) {
+                    throw Exception(
+                        "IMG hasil rebuild kosong atau tidak lengkap."
                     )
-                val backupName = "PES2013_backup_${System.currentTimeMillis()}.img"
-
-                backupUri = android.provider.DocumentsContract.createDocument(
-                    contentResolver,
-                    backupParent,
-                    "application/octet-stream",
-                    backupName
-                ) ?: throw Exception("Gagal membuat file backup IMG.")
-
-                val originalPfd = contentResolver.openFileDescriptor(source, "r")
-                    ?: throw Exception("Tidak bisa memeriksa ukuran IMG asli.")
-                val originalSize = try {
-                    originalPfd.statSize
-                } finally {
-                    originalPfd.close()
                 }
 
-                val copiedBackup = contentResolver.openInputStream(source)?.use { input ->
-                    contentResolver.openOutputStream(backupUri!!, "w")?.use { output ->
-                        input.copyTo(output, 1024 * 1024)
-                    } ?: throw Exception("Tidak bisa menulis backup IMG.")
-                } ?: throw Exception("Tidak bisa membaca IMG untuk backup.")
+                // Validasi header IMG hasil.
+                FileInputStream(rebuiltImg).use { input ->
+                    val magic = ByteArray(4)
+                    var position = 0
 
-                if (originalSize >= 0L && copiedBackup != originalSize) {
+                    while (position < magic.size) {
+                        val n = input.read(
+                            magic, position, magic.size - position
+                        )
+                        if (n < 0) {
+                            throw Exception("Header IMG hasil terpotong.")
+                        }
+                        position += n
+                    }
+
+                    if (!magic.contentEquals(
+                        byteArrayOf(0x41, 0x46, 0x53, 0x00)
+                    )) {
+                        throw Exception(
+                            "Validasi header IMG hasil gagal."
+                        )
+                    }
+                }
+
+                // Backup IMG asli sebelum menimpa.
+                if (!backupFolder.isDirectory ||
+                    !backupFolder.canWrite()) {
+                    throw Exception("Folder backup tidak bisa ditulisi.")
+                }
+
+                val backupName =
+                    "PES2013_backup_${System.currentTimeMillis()}.img"
+                val backup = File(backupFolder, backupName)
+
+                if (backup.exists()) {
+                    throw Exception("Nama file backup sudah digunakan.")
+                }
+
+                backupFile = backup
+                val originalSize = source.length()
+
+                val copiedBackup = source.inputStream().use { input ->
+                    backup.outputStream().use { output ->
+                        input.copyTo(output, 1024 * 1024)
+                    }
+                }
+
+                if (copiedBackup != originalSize ||
+                    backup.length() != originalSize) {
                     throw Exception(
                         "Backup tidak lengkap: $copiedBackup dari $originalSize byte."
                     )
                 }
+
                 backupComplete = true
 
-                // Tahap terakhir: timpa IMG asli hanya setelah backup lengkap.
-                val copiedImg = contentResolver.openOutputStream(source, "rwt")?.use {
-                    output ->
-                    imgFile.inputStream().use { input ->
+                // Tahap terakhir: timpa IMG asli setelah backup lengkap.
+                val copiedImg = FileOutputStream(source).use { output ->
+                    rebuiltImg.inputStream().use { input ->
                         val copied = input.copyTo(output, 1024 * 1024)
                         output.flush()
                         copied
                     }
-                } ?: throw Exception("Penyedia file tidak mendukung penulisan IMG.")
+                }
 
-                if (copiedImg != imgFile.length()) {
+                if (copiedImg != rebuiltImg.length()) {
                     throw Exception("Penulisan IMG tidak lengkap.")
                 }
 
@@ -1373,11 +1182,9 @@ class MainActivity : Activity() {
                         "Ukuran IMG: $copiedImg byte"
                 }
             } catch (e: Exception) {
-                if (!backupComplete && backupUri != null) {
+                if (!backupComplete) {
                     try {
-                        android.provider.DocumentsContract.deleteDocument(
-                            contentResolver, backupUri!!
-                        )
+                        backupFile?.delete()
                     } catch (_: Exception) {}
                 }
 
@@ -1398,11 +1205,13 @@ class MainActivity : Activity() {
             status.text = "Pilih DDS dari daftar scan terlebih dahulu."
             return
         }
-        val source = imgUri ?: run {
-            status.text = "Pilih IMG asli dengan izin baca dan tulis."
+
+        val source = imgFile ?: run {
+            status.text = "Pilih IMG asli terlebih dahulu."
             return
         }
-        val editedUri = editedDdsUri ?: run {
+
+        val editedSource = editedDdsFile ?: run {
             status.text = "Pilih DDS modifikasi terlebih dahulu."
             return
         }
@@ -1422,104 +1231,106 @@ class MainActivity : Activity() {
                 val binFile = File.createTempFile(
                     "pes_rebuilt_", ".bin", cacheDir
                 )
-                val imgFile = File.createTempFile(
+                val rebuiltImgFile = File.createTempFile(
                     "pes_rebuilt_", ".img", cacheDir
                 )
+
                 editedTemp = editedFile
                 binTemp = binFile
-                imgTemp = imgFile
+                imgTemp = rebuiltImgFile
 
-                contentResolver.openInputStream(editedUri)?.use { input ->
+                editedSource.inputStream().use { input ->
                     editedFile.outputStream().use { output ->
                         input.copyTo(output, 65536)
                     }
-                } ?: throw Exception("Tidak bisa membaca DDS modifikasi")
+                }
+
+                if (!editedFile.isFile || editedFile.length() == 0L) {
+                    throw Exception("DDS modifikasi kosong atau tidak terbaca.")
+                }
 
                 // Tahap 1: buat BIN pengganti.
-                val pfdRead = contentResolver.openFileDescriptor(source, "r")
-                    ?: throw Exception("Tidak bisa membaca IMG asli")
+                FileInputStream(source).channel.use { channel ->
+                    channel.position(0)
 
-                try {
-                    FileInputStream(pfdRead.fileDescriptor).channel.use { channel ->
-                        channel.position(0)
+                    val magic = ByteArray(4)
+                    readFully(channel, ByteBuffer.wrap(magic))
+                    if (!magic.contentEquals(
+                        byteArrayOf(0x41, 0x46, 0x53, 0x00)
+                    )) throw Exception("Header bukan AFS")
 
-                        val magic = ByteArray(4)
-                        readFully(channel, ByteBuffer.wrap(magic))
-                        if (!magic.contentEquals(
-                            byteArrayOf(0x41, 0x46, 0x53, 0x00)
-                        )) throw Exception("Header bukan AFS")
+                    channel.position(4)
+                    val count = readU32(channel)
 
-                        channel.position(4)
-                        val count = readU32(channel)
-
-                        if (result.index < 0 || result.index >= count) {
-                            throw Exception("Indeks BIN tidak valid")
-                        }
-
-                        channel.position(8L + result.index * 8L)
-                        val binStart = readU32(channel)
-                        val binSize = readU32(channel)
-
-                        if (binStart > channel.size() ||
-                            binSize > channel.size() - binStart) {
-                            throw Exception("Offset atau ukuran BIN tidak valid")
-                        }
-
-                        DdsReplacer.replace(
-                            channel, binStart, binSize,
-                            result, editedFile, binFile
-                        )
+                    if (result.index < 0 || result.index >= count) {
+                        throw Exception("Indeks BIN tidak valid")
                     }
-                } finally {
-                    pfdRead.close()
+
+                    channel.position(8L + result.index * 8L)
+                    val binStart = readU32(channel)
+                    val binSize = readU32(channel)
+
+                    if (binStart > channel.size() ||
+                        binSize > channel.size() - binStart) {
+                        throw Exception("Offset atau ukuran BIN tidak valid")
+                    }
+
+                    DdsReplacer.replace(
+                        channel, binStart, binSize,
+                        result, editedFile, binFile
+                    )
                 }
 
                 // Tahap 2: bangun IMG lengkap di cache.
-                val pfdBuild = contentResolver.openFileDescriptor(source, "r")
-                    ?: throw Exception("Tidak bisa membaca ulang IMG asli")
-
-                try {
-                    FileInputStream(pfdBuild.fileDescriptor).channel.use { channel ->
-                        FileOutputStream(imgFile).use { output ->
-                            AfsRebuilder.build(
-                                channel, result.index, binFile, output
-                            )
-                        }
+                FileInputStream(source).channel.use { channel ->
+                    FileOutputStream(rebuiltImgFile).use { output ->
+                        AfsRebuilder.build(
+                            channel, result.index, binFile, output
+                        )
                     }
-                } finally {
-                    pfdBuild.close()
                 }
 
                 // Tahap 3: validasi hasil sebelum menyentuh IMG asli.
-                if (!imgFile.isFile || imgFile.length() < 8) {
+                if (!rebuiltImgFile.isFile ||
+                    rebuiltImgFile.length() < 8L) {
                     throw Exception("IMG hasil rebuild kosong atau tidak lengkap")
                 }
 
-                FileInputStream(imgFile).use { input ->
+                FileInputStream(rebuiltImgFile).use { input ->
                     val magic = ByteArray(4)
                     var position = 0
+
                     while (position < magic.size) {
-                        val n = input.read(magic, position, magic.size - position)
-                        if (n < 0) throw Exception("Header IMG hasil terpotong")
+                        val n = input.read(
+                            magic, position, magic.size - position
+                        )
+                        if (n < 0) {
+                            throw Exception("Header IMG hasil terpotong")
+                        }
                         position += n
                     }
+
                     if (!magic.contentEquals(
                         byteArrayOf(0x41, 0x46, 0x53, 0x00)
-                    )) throw Exception("Validasi header IMG hasil gagal")
+                    )) {
+                        throw Exception("Validasi header IMG hasil gagal")
+                    }
                 }
 
                 // Tahap 4: baru sekarang timpa IMG asli.
-                val output = contentResolver.openOutputStream(source, "rwt")
-                    ?: throw Exception("Penyedia file tidak mendukung penulisan IMG")
+                val rebuiltImgSize = rebuiltImgFile.length()
 
-                output.use { destination ->
-                    imgFile.inputStream().use { input ->
-                        input.copyTo(destination, 1024 * 1024)
+                val copied = FileOutputStream(source).use { destination ->
+                    rebuiltImgFile.inputStream().use { input ->
+                        val count = input.copyTo(destination, 1024 * 1024)
+                        destination.flush()
+                        count
                     }
-                    destination.flush()
                 }
 
-                val rebuiltImgSize = imgFile.length()
+                if (copied != rebuiltImgSize || source.length() != rebuiltImgSize) {
+                    throw Exception("Penulisan IMG asli tidak lengkap.")
+                }
 
                 runOnUiThread {
                     status.text =
@@ -1588,24 +1399,24 @@ class MainActivity : Activity() {
             return
         }
 
-        val source = imgUri ?: return
+        val source = imgFile ?: run {
+            status.text = "Pilih IMG asli terlebih dahulu."
+            return
+        }
+
         status.text = "Menyiapkan preview DDS..."
 
         Thread {
             var previewFile: File? = null
 
             try {
-                previewFile = File(cacheDir, "dds_preview_${result.index}_${result.offset}.dds")
+                previewFile = File(
+                    cacheDir,
+                    "dds_preview_${result.index}_${result.offset}.dds"
+                )
 
-                val pfd = contentResolver.openFileDescriptor(source, "r")
-                    ?: throw Exception("Tidak bisa membuka IMG")
-
-                try {
-                    FileInputStream(pfd.fileDescriptor).channel.use { channel ->
-                        DdsScanner.extract(channel, result, previewFile!!)
-                    }
-                } finally {
-                    pfd.close()
+                FileInputStream(source).channel.use { channel ->
+                    DdsScanner.extract(channel, result, previewFile!!)
                 }
 
                 val bitmap = DdsPreviewDecoder.decode(previewFile!!)
@@ -1696,9 +1507,18 @@ class MainActivity : Activity() {
     }
 
     private fun extractOne() {
-        val source = imgUri ?: return
-        val target = outUri ?: run {
+        val source = imgFile ?: run {
+            status.text = "Pilih IMG asli terlebih dahulu."
+            return
+        }
+
+        val target = outDir ?: run {
             status.text = "Pilih folder output terlebih dahulu."
+            return
+        }
+
+        if (!target.isDirectory || !target.canWrite()) {
+            status.text = "Folder output tidak bisa ditulisi."
             return
         }
 
@@ -1721,107 +1541,99 @@ class MainActivity : Activity() {
             val failures = mutableListOf<String>()
 
             try {
-                val pfd = contentResolver.openFileDescriptor(source, "r")
-                    ?: throw Exception("Tidak bisa membuka IMG")
+                FileInputStream(source).channel.use { channel ->
+                    channel.position(0)
 
-                try {
-                    FileInputStream(pfd.fileDescriptor).channel.use { channel ->
-                        channel.position(0)
+                    val magic = ByteArray(4)
+                    readFully(channel, ByteBuffer.wrap(magic))
 
-                        val magic = ByteArray(4)
-                        readFully(channel, ByteBuffer.wrap(magic))
+                    if (!magic.contentEquals(
+                        byteArrayOf(0x41, 0x46, 0x53, 0x00)
+                    )) {
+                        throw Exception("Header bukan AFS")
+                    }
 
-                        if (!magic.contentEquals(
-                            byteArrayOf(0x41, 0x46, 0x53, 0x00)
-                        )) {
-                            throw Exception("Header bukan AFS")
+                    channel.position(4)
+                    val count = readU32(channel)
+                    val fileLength = channel.size()
+
+                    indices.forEachIndexed { position, idx ->
+                        runOnUiThread {
+                            status.text =
+                                "Mengekstrak BIN ${position + 1}/${indices.size}: $idx"
                         }
 
-                        channel.position(4)
-                        val count = readU32(channel)
-                        val fileLength = channel.size()
-
-                        val dir = android.provider.DocumentsContract
-                            .buildDocumentUriUsingTree(
-                                target,
-                                android.provider.DocumentsContract.getTreeDocumentId(target)
-                            )
-
-                        indices.forEachIndexed { position, idx ->
-                            runOnUiThread {
-                                status.text =
-                                    "Mengekstrak BIN ${position + 1}/${indices.size}: $idx"
+                        try {
+                            if (idx < 0 || idx >= count) {
+                                throw Exception("Indeks di luar batas")
                             }
 
-                            try {
-                                if (idx < 0 || idx >= count) {
-                                    throw Exception("Indeks di luar batas")
-                                }
+                            channel.position(8L + idx * 8L)
+                            val offset = readU32(channel)
+                            val size = readU32(channel)
 
-                                channel.position(8L + idx * 8L)
-                                val offset = readU32(channel)
-                                val size = readU32(channel)
-
-                                if (offset > fileLength ||
-                                    size > fileLength - offset
-                                ) {
-                                    throw Exception("Offset/ukuran tidak valid")
-                                }
-
-                                val name = "unnamed_${idx}.bin"
-                                val doc = android.provider.DocumentsContract
-                                    .createDocument(
-                                        contentResolver,
-                                        dir,
-                                        "application/octet-stream",
-                                        name
-                                    ) ?: throw Exception("Gagal membuat file")
-
-                                channel.position(offset)
-
-                                contentResolver.openOutputStream(doc, "w")?.use { os ->
-                                    BufferedOutputStream(os).use { out ->
-                                        val buf = ByteArray(1024 * 1024)
-                                        var remaining = size
-
-                                        while (remaining > 0) {
-                                            val n = minOf(
-                                                buf.size.toLong(),
-                                                remaining
-                                            ).toInt()
-
-                                            readFully(
-                                                channel,
-                                                ByteBuffer.wrap(buf, 0, n)
-                                            )
-                                            out.write(buf, 0, n)
-                                            remaining -= n
-                                        }
-                                    }
-                                } ?: throw Exception("Gagal membuka file output")
-
-                                successes.add("$name ($size byte)")
-                            } catch (e: Exception) {
-                                failures.add("BIN $idx: ${e.message}")
+                            if (offset > fileLength ||
+                                size > fileLength - offset
+                            ) {
+                                throw Exception("Offset/ukuran tidak valid")
                             }
+
+                            val name = "unnamed_${idx}.bin"
+                            val outputFile = File(target, name)
+
+                            if (outputFile.isDirectory) {
+                                throw Exception("Tujuan adalah folder, bukan file")
+                            }
+
+                            channel.position(offset)
+
+                            BufferedOutputStream(
+                                FileOutputStream(outputFile)
+                            ).use { out ->
+                                val buf = ByteArray(1024 * 1024)
+                                var remaining = size
+
+                                while (remaining > 0) {
+                                    val n = minOf(
+                                        buf.size.toLong(),
+                                        remaining
+                                    ).toInt()
+
+                                    readFully(
+                                        channel,
+                                        ByteBuffer.wrap(buf, 0, n)
+                                    )
+                                    out.write(buf, 0, n)
+                                    remaining -= n
+                                }
+                            }
+
+                            if (outputFile.length() != size) {
+                                throw Exception("Ukuran hasil ekstraksi tidak cocok")
+                            }
+
+                            successes.add("$name ($size byte)")
+                        } catch (e: Exception) {
+                            failures.add("BIN $idx: ${e.message}")
                         }
                     }
-                } finally {
-                    pfd.close()
                 }
 
                 runOnUiThread {
                     status.text = buildString {
                         append("Ekstraksi selesai.\nBerhasil: ${successes.size}")
                         append("\nGagal: ${failures.size}")
+
                         if (successes.isNotEmpty()) {
                             append("\n\n")
                             append(successes.take(8).joinToString("\n"))
                         }
+
                         if (failures.isNotEmpty()) {
                             append("\n\n")
                             append(failures.take(8).joinToString("\n"))
                         }
+
                         if (successes.size + failures.size > 16) {
                             append("\n...dan item lainnya.")
                         }
