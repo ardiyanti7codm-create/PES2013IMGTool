@@ -126,8 +126,7 @@ object AfsRebuilder {
             throw Exception("Lokasi metadata tidak valid")
 
         val metadataLength = fileSize - metadataStart
-        if (metadataLength != 6912L * 48L)
-            throw Exception("Ukuran metadata tidak sesuai: $metadataLength byte")
+
 
         val sorted = entries.sortedBy { it.oldOffset }
 

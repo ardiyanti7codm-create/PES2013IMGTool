@@ -28,12 +28,8 @@ object DdsReplacer {
         output: File
     ) {
         val meta = readMeta(editedDds)
-        if (meta.width != result.width || meta.height != result.height ||
-            meta.format != result.format || meta.mipmaps != result.mipmaps ||
-            meta.size != result.size || editedDds.length() != result.size) {
-            throw Exception(
-                "DDS pengganti harus sama resolusi, format, mipmap, dan ukuran sumber"
-            )
+        if (meta.format != result.format) {
+            throw Exception("Format DDS pengganti harus sama dengan sumber")
         }
 
         if (result.compressed) {
@@ -67,13 +63,7 @@ object DdsReplacer {
 
         val checked = replacements.map { (result, edited) ->
             val meta = readMeta(edited)
-            if (meta.width != result.width ||
-                meta.height != result.height ||
-                meta.format != result.format ||
-                meta.mipmaps != result.mipmaps ||
-                meta.size != result.size ||
-                edited.length() != result.size
-            ) {
+            if (meta.format != result.format) {
                 throw Exception(
                     "Metadata DDS tidak cocok: BIN ${result.index}, " +
                     "${result.width}x${result.height} ${result.format}"
