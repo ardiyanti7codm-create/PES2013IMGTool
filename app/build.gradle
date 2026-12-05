@@ -24,3 +24,9 @@ android {
         jvmTarget = '17'
     }
 }
+
+// Paksa seluruh task Java menggunakan JVM target 17
+tasks.withType(JavaCompile).configureEach {
+    sourceCompatibility = '17'
+    targetCompatibility = '17'
+}
