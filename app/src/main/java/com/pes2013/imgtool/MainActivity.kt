@@ -105,7 +105,7 @@ class MainActivity : Activity() {
             setTextColor(0xFFFFFFFF.toInt())
             setHintTextColor(0xFFAAAAAA.toInt())
             hint = "Cari nomor indeks..."
-            singleLine = true
+            setSingleLine(true)
         }
         root.addView(searchInput)
 
