@@ -4,83 +4,161 @@ import android.app.Activity
 import android.os.Bundle
 import android.content.Intent
 import android.net.Uri
-import android.view.Gravity
 import android.widget.*
+import android.text.TextWatcher
+import android.text.Editable
 import java.io.FileInputStream
+import java.io.BufferedOutputStream
 import java.nio.ByteBuffer
 import java.nio.channels.FileChannel
-import java.io.BufferedOutputStream
+
+data class AfsEntry(val index: Long, val offset: Long, val size: Long)
 
 class MainActivity : Activity() {
     private val pickImg = 100
     private val pickDir = 101
+
     private var imgUri: Uri? = null
     private var outUri: Uri? = null
+
     private lateinit var imgLabel: TextView
     private lateinit var dirLabel: TextView
     private lateinit var indexInput: EditText
+    private lateinit var searchInput: EditText
     private lateinit var status: TextView
     private lateinit var extractButton: Button
+    private lateinit var scanButton: Button
+    private lateinit var entriesList: ListView
+
+    private var allEntries = listOf<AfsEntry>()
+    private var displayedEntries = listOf<AfsEntry>()
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
+
         val root = LinearLayout(this).apply {
             orientation = LinearLayout.VERTICAL
             setPadding(28, 32, 28, 24)
             setBackgroundColor(0xFF101010.toInt())
         }
+
         fun label(s: String, size: Float = 16f): TextView =
-            TextView(this).apply { text = s; textSize = size; setTextColor(0xFFFFFFFF.toInt()) }
+            TextView(this).apply {
+                text = s
+                textSize = size
+                setTextColor(0xFFFFFFFF.toInt())
+            }
+
         root.addView(label("PES 2013 IMG TOOL", 23f))
-        root.addView(label("AFS / IMG BIN Extractor", 14f).apply { setTextColor(0xFFBBBBBB.toInt()) })
-        root.addView(space(22))
+        root.addView(label("AFS / IMG BIN Extractor v2.0", 14f))
+        root.addView(space(20))
+
         root.addView(label("1. FILE IMG / AFS"))
-        imgLabel = label("Belum memilih dt0c.img")
+        imgLabel = label("Belum memilih file IMG")
         root.addView(imgLabel)
+
         root.addView(Button(this).apply {
             text = "PILIH FILE IMG"
             setOnClickListener { chooseImg() }
         })
-        root.addView(space(18))
+
+        root.addView(space(16))
         root.addView(label("2. FOLDER HASIL"))
+
         dirLabel = label("Belum memilih folder output")
         root.addView(dirLabel)
+
         root.addView(Button(this).apply {
             text = "PILIH FOLDER"
             setOnClickListener { chooseDir() }
         })
-        root.addView(space(18))
-        root.addView(label("3. INDEKS BIN (contoh: 1846)"))
+
+        root.addView(space(16))
+        root.addView(label("3. INDEKS BIN"))
+
         indexInput = EditText(this).apply {
             inputType = 2
             setText("1846")
             setTextColor(0xFFFFFFFF.toInt())
-            setHintTextColor(0xFFAAAAAA.toInt())
             setHint("Masukkan indeks")
         }
         root.addView(indexInput)
+
         extractButton = Button(this).apply {
             text = "EXTRACT BIN"
             isEnabled = false
             setOnClickListener { extractOne() }
         }
-        root.addView(space(14))
         root.addView(extractButton)
-        status = label("Siap. IMG tidak akan diubah.", 14f)
-        root.addView(space(14))
-        root.addView(status)
-        root.addView(space(12))
-        root.addView(label("Catatan: ekstraksi membaca indeks AFS (offset + size), tidak menyalin seluruh IMG.", 12f).apply {
-            setTextColor(0xFFBBBBBB.toInt())
+
+        root.addView(space(20))
+        root.addView(label("4. DAFTAR ISI IMG", 19f))
+
+        scanButton = Button(this).apply {
+            text = "BACA DAFTAR IMG"
+            isEnabled = false
+            setOnClickListener { scanImg() }
+        }
+        root.addView(scanButton)
+
+        searchInput = EditText(this).apply {
+            setTextColor(0xFFFFFFFF.toInt())
+            setHintTextColor(0xFFAAAAAA.toInt())
+            hint = "Cari nomor indeks..."
+            singleLine = true
+        }
+        root.addView(searchInput)
+
+        entriesList = ListView(this).apply {
+            setBackgroundColor(0xFF202020.toInt())
+            setOnItemClickListener { _, _, position, _ ->
+                val entry = displayedEntries[position]
+                indexInput.setText(entry.index.toString())
+                status.text = "Dipilih: unnamed_${entry.index}.bin"
+            }
+        }
+
+        val listHeight = (300 * resources.displayMetrics.density).toInt()
+        root.addView(
+            entriesList,
+            LinearLayout.LayoutParams(
+                LinearLayout.LayoutParams.MATCH_PARENT,
+                listHeight
+            )
+        )
+
+        searchInput.addTextChangedListener(object : TextWatcher {
+            override fun beforeTextChanged(s: CharSequence?, start: Int, count: Int, after: Int) {}
+            override fun onTextChanged(s: CharSequence?, start: Int, before: Int, count: Int) {
+                filterEntries(s.toString())
+            }
+            override fun afterTextChanged(s: Editable?) {}
         })
-        setContentView(ScrollView(this).apply { addView(root) })
+
+        status = label("Siap. IMG tidak akan diubah.", 14f)
+        root.addView(space(16))
+        root.addView(status)
+
+        root.addView(space(12))
+        root.addView(label(
+            "Daftar isi membaca indeks AFS. Ketuk salah satu entri untuk memilih BIN.",
+            12f
+        ))
+
+        setContentView(ScrollView(this).apply {
+            addView(root)
+        })
     }
 
-    private fun space(h: Int) = Space(this).apply { layoutParams = LinearLayout.LayoutParams(1, h) }
+    private fun space(h: Int) =
+        android.view.View(this).apply {
+            layoutParams = LinearLayout.LayoutParams(1, h)
+        }
 
     private fun chooseImg() {
         val i = Intent(Intent.ACTION_OPEN_DOCUMENT).apply {
-            addCategory(Intent.CATEGORY_OPENABLE); type = "*/*"
+            addCategory(Intent.CATEGORY_OPENABLE)
+            type = "*/*"
         }
         startActivityForResult(i, pickImg)
     }
@@ -91,28 +169,134 @@ class MainActivity : Activity() {
     }
 
     @Deprecated("Deprecated in Android API")
-    override fun onActivityResult(requestCode: Int, resultCode: Int, data: Intent?) {
+    override fun onActivityResult(
+        requestCode: Int,
+        resultCode: Int,
+        data: Intent?
+    ) {
         super.onActivityResult(requestCode, resultCode, data)
+
         if (resultCode != RESULT_OK || data?.data == null) return
+
         val uri = data.data!!
+
         if (requestCode == pickImg) {
             imgUri = uri
-            contentResolver.takePersistableUriPermission(uri, Intent.FLAG_GRANT_READ_URI_PERMISSION)
+            contentResolver.takePersistableUriPermission(
+                uri,
+                Intent.FLAG_GRANT_READ_URI_PERMISSION
+            )
             imgLabel.text = uri.lastPathSegment ?: uri.toString()
         } else if (requestCode == pickDir) {
             outUri = uri
-            contentResolver.takePersistableUriPermission(uri, Intent.FLAG_GRANT_READ_URI_PERMISSION or Intent.FLAG_GRANT_WRITE_URI_PERMISSION)
+            contentResolver.takePersistableUriPermission(
+                uri,
+                Intent.FLAG_GRANT_READ_URI_PERMISSION or
+                    Intent.FLAG_GRANT_WRITE_URI_PERMISSION
+            )
             dirLabel.text = uri.lastPathSegment ?: uri.toString()
         }
+
         extractButton.isEnabled = imgUri != null && outUri != null
+        scanButton.isEnabled = imgUri != null
+    }
+
+    private fun scanImg() {
+        val source = imgUri ?: return
+
+        scanButton.isEnabled = false
+        status.text = "Membaca daftar isi IMG..."
+
+        Thread {
+            try {
+                val pfd = contentResolver.openFileDescriptor(source, "r")
+                    ?: throw Exception("Tidak bisa membuka IMG")
+
+                val input = FileInputStream(pfd.fileDescriptor)
+                val channel = input.channel
+
+                val entries = try {
+                    channel.position(0)
+
+                    val magic = ByteArray(4)
+                    readFully(channel, ByteBuffer.wrap(magic))
+
+                    if (!magic.contentEquals(
+                        byteArrayOf(0x41, 0x46, 0x53, 0x00)
+                    )) {
+                        throw Exception("Header bukan AFS")
+                    }
+
+                    channel.position(4)
+                    val count = readU32(channel)
+
+                    if (count <= 0 || count > 1000000) {
+                        throw Exception("Jumlah entri AFS tidak valid")
+                    }
+
+                    val result = ArrayList<AfsEntry>()
+
+                    for (i in 0 until count) {
+                        channel.position(8L + i * 8L)
+                        val offset = readU32(channel)
+                        val size = readU32(channel)
+
+                        result.add(AfsEntry(i, offset, size))
+                    }
+
+                    result
+                } finally {
+                    channel.close()
+                    pfd.close()
+                }
+
+                runOnUiThread {
+                    allEntries = entries
+                    filterEntries(searchInput.text.toString())
+                    status.text = "Selesai membaca ${entries.size} entri AFS."
+                    scanButton.isEnabled = true
+                }
+
+            } catch (e: Exception) {
+                runOnUiThread {
+                    status.text = "Gagal membaca IMG: ${e.message}"
+                    scanButton.isEnabled = true
+                }
+            }
+        }.start()
+    }
+
+    private fun filterEntries(query: String) {
+        val q = query.trim()
+
+        displayedEntries = if (q.isEmpty()) {
+            allEntries
+        } else {
+            allEntries.filter {
+                it.index.toString().contains(q)
+            }
+        }
+
+        val rows = displayedEntries.map {
+            "unnamed_${it.index}.bin\nOffset: ${it.offset} | Ukuran: ${it.size} byte"
+        }
+
+        entriesList.adapter = ArrayAdapter(
+            this,
+            android.R.layout.simple_list_item_1,
+            rows
+        )
     }
 
     private fun extractOne() {
         val source = imgUri ?: return
         val target = outUri ?: return
+
         val idx = indexInput.text.toString().toLongOrNull()
+
         if (idx == null || idx < 0 || idx > 1000000) {
-            status.text = "Indeks tidak valid"; return
+            status.text = "Indeks tidak valid"
+            return
         }
 
         extractButton.isEnabled = false
@@ -122,15 +306,19 @@ class MainActivity : Activity() {
             try {
                 val pfd = contentResolver.openFileDescriptor(source, "r")
                     ?: throw Exception("Tidak bisa membuka IMG")
+
                 val input = FileInputStream(pfd.fileDescriptor)
                 val channel = input.channel
 
                 try {
                     channel.position(0)
+
                     val magic = ByteArray(4)
                     readFully(channel, ByteBuffer.wrap(magic))
 
-                    if (!magic.contentEquals(byteArrayOf(0x41, 0x46, 0x53, 0x00))) {
+                    if (!magic.contentEquals(
+                        byteArrayOf(0x41, 0x46, 0x53, 0x00)
+                    )) {
                         throw Exception("Header bukan AFS")
                     }
 
@@ -151,12 +339,18 @@ class MainActivity : Activity() {
                     }
 
                     val name = "unnamed_${idx}.bin"
-                    val dir = android.provider.DocumentsContract.buildDocumentUriUsingTree(
-                        target,
-                        android.provider.DocumentsContract.getTreeDocumentId(target)
-                    )
+
+                    val dir = android.provider.DocumentsContract
+                        .buildDocumentUriUsingTree(
+                            target,
+                            android.provider.DocumentsContract.getTreeDocumentId(target)
+                        )
+
                     val doc = android.provider.DocumentsContract.createDocument(
-                        contentResolver, dir, "application/octet-stream", name
+                        contentResolver,
+                        dir,
+                        "application/octet-stream",
+                        name
                     ) ?: throw Exception("Gagal membuat file output")
 
                     channel.position(offset)
@@ -177,16 +371,23 @@ class MainActivity : Activity() {
                     }
 
                     runOnUiThread {
-                        status.text = "Berhasil: $name\nUkuran: $size byte\nJumlah entri AFS: $count"
+                        status.text =
+                            "Berhasil: $name\nUkuran: $size byte\nJumlah entri AFS: $count"
                     }
+
                 } finally {
                     channel.close()
                     pfd.close()
                 }
+
             } catch (e: Exception) {
-                runOnUiThread { status.text = "Gagal: ${e.message}" }
+                runOnUiThread {
+                    status.text = "Gagal: ${e.message}"
+                }
             } finally {
-                runOnUiThread { extractButton.isEnabled = true }
+                runOnUiThread {
+                    extractButton.isEnabled = true
+                }
             }
         }.start()
     }
@@ -202,6 +403,7 @@ class MainActivity : Activity() {
         val b = ByteBuffer.allocate(4)
         readFully(channel, b)
         b.flip()
+
         return (b.get().toLong() and 255) or
             ((b.get().toLong() and 255) shl 8) or
             ((b.get().toLong() and 255) shl 16) or
