@@ -199,6 +199,11 @@ class MainActivity : Activity() {
         })
 
         root.addView(Button(this).apply {
+            text = "PREVIEW DDS TERPILIH"
+            setOnClickListener { previewSelectedDds() }
+        })
+
+        root.addView(Button(this).apply {
             text = "IMPORT DDS + BUILD IMG"
             setOnClickListener { importEditedDds() }
         })
@@ -724,6 +729,89 @@ class MainActivity : Activity() {
             android.R.layout.simple_list_item_1,
             rows
         )
+    }
+
+
+    private fun previewSelectedDds() {
+        if (ddsScanning || ddsExporting || ddsImporting) {
+            status.text = "Tunggu proses sebelumnya selesai."
+            return
+        }
+
+        val result = selectedDdsResult ?: run {
+            status.text = "Pilih DDS dari daftar terlebih dahulu."
+            return
+        }
+
+        val source = imgUri ?: return
+        status.text = "Menyiapkan preview DDS..."
+
+        Thread {
+            var previewFile: File? = null
+
+            try {
+                previewFile = File(cacheDir, "dds_preview_${result.index}_${result.offset}.dds")
+
+                val pfd = contentResolver.openFileDescriptor(source, "r")
+                    ?: throw Exception("Tidak bisa membuka IMG")
+
+                try {
+                    FileInputStream(pfd.fileDescriptor).channel.use { channel ->
+                        DdsScanner.extract(channel, result, previewFile!!)
+                    }
+                } finally {
+                    pfd.close()
+                }
+
+                val bitmap = DdsPreviewDecoder.decode(previewFile!!)
+
+                runOnUiThread {
+                    val image = ZoomImageView(this).apply {
+                        setImageBitmap(bitmap)
+                    }
+
+                    val info = TextView(this).apply {
+                        setTextColor(0xFFFFFFFF.toInt())
+                        textSize = 14f
+                        setPadding(12, 12, 12, 12)
+                        text = "BIN ${result.index}\n" +
+                            "Resolusi: ${result.width} × ${result.height}\n" +
+                            "Format: ${result.format}\n" +
+                            "Mipmap: ${result.mipmaps}\n" +
+                            "Ukuran: ${result.size} byte\n" +
+                            "Sumber: ${if (result.compressed) "ZLIB" else "RAW"}\n\n" +
+                            "Cubit untuk zoom, geser untuk melihat tekstur."
+                    }
+
+                    val layout = LinearLayout(this).apply {
+                        orientation = LinearLayout.VERTICAL
+                        setBackgroundColor(0xFF181818.toInt())
+                        addView(info)
+                        addView(
+                            image,
+                            LinearLayout.LayoutParams(
+                                LinearLayout.LayoutParams.MATCH_PARENT,
+                                (360 * resources.displayMetrics.density).toInt()
+                            )
+                        )
+                    }
+
+                    android.app.AlertDialog.Builder(this)
+                        .setTitle("Preview DDS")
+                        .setView(layout)
+                        .setPositiveButton("TUTUP", null)
+                        .show()
+
+                    status.text = "Preview DDS berhasil dibuka."
+                }
+            } catch (e: Exception) {
+                runOnUiThread {
+                    status.text = "Preview gagal: ${e.message}"
+                }
+            } finally {
+                // File preview tidak langsung dihapus agar proses decoder selesai.
+            }
+        }.start()
     }
 
     private fun filterDdsResults(query: String) {
